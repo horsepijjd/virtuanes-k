@@ -161,7 +161,7 @@ public static class VirtuaTest {
     public static void Focus(IntPtr hwnd) { SetForegroundWindow(hwnd); }
     public static bool ComposerCursor(string path) {
         using (var image = new Bitmap(path)) {
-            for (int y = image.Height - 15; y < image.Height - 3; ++y) {
+            for (int y = image.Height - 28; y < image.Height - 3; ++y) {
                 for (int x = 24; x < 39; ++x) {
                     int lit = 0;
                     for (int col = x; col < x + 4; ++col) {
@@ -321,7 +321,7 @@ function New-Fixture($Folder) {
     return (Join-Path $Folder 'NetplayFixture.nes')
 }
 
-function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0, $Fixture = '', $ShowChat = 1, $ChatWindow = 0, $LiveChat = 1) {
+function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0, $Fixture = '', $ShowChat = 1, $ChatWindow = 0, $LiveChat = 1, $FourPlayer = 1) {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
     foreach ($file in 'VirtuaNES-K.exe','English.vlp') {
         Copy-Item -LiteralPath "$PSScriptRoot/build/$Build/$file" -Destination $Folder
@@ -334,6 +334,7 @@ function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0
 DoubleExecute=0
 [Emulation]
 Background=$(if ($DefaultFocusBehavior) {0} else {1})
+FourPlayer=$FourPlayer
 [Graphics]
 SystemMemory=1
 [Path]
@@ -390,11 +391,21 @@ function Assert-MovieChat($Movie, $Text) {
     }
 }
 
-function Capture-Web($Url, $Picture) {
+function Assert-Adapter($Movie, [bool]$Expected) {
+    $bytes = [IO.File]::ReadAllBytes($Movie)
+    $flags = [BitConverter]::ToUInt32($bytes, 16)
+    if (($flags -band 0x10) -eq 0 -or (($flags -band 0x20) -ne 0) -ne $Expected) {
+        throw "The recording has the wrong Four Score setting (expected $Expected)"
+    }
+}
+
+function Capture-Web($Body, $Mime, $Picture) {
+    $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Body))
+    $target = "data:$Mime;charset=utf-8;base64,$data"
     $arguments = @(
         '--headless=new','--disable-gpu','--no-first-run','--disable-background-networking',
         ('--user-data-dir="' + "$work/browser-data" + '"'), '--window-size=1000,620',
-        ('--screenshot="' + $Picture + '"'), $Url)
+        ('--screenshot="' + $Picture + '"'), $target)
     if ($BrowserWithoutSandbox) { $arguments = @('--no-sandbox') + $arguments }
     $browser = Start-Process -WindowStyle Hidden -FilePath $BrowserExe -PassThru -ArgumentList $arguments `
         -RedirectStandardError "$Picture.stderr" -RedirectStandardOutput "$Picture.stdout"
@@ -541,13 +552,13 @@ function Test-AviChat($Case, $Rom, $Movie) {
     Write-Output 'PASS AVI conversion with recorded chat off and on'
 }
 
-function Test-Kaillera($Fixture, [switch]$Browser, [switch]$Solo) {
-    $case = (New-Item -ItemType Directory -Path "$work/kaillera-$(if ($Browser) {'browser'} elseif ($Solo) {'solo'} else {'fixture'})").FullName
+function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
+    $case = (New-Item -ItemType Directory -Path "$work/kaillera-$(if ($Browser) {'browser'} else {"$SessionPlayers-players"})").FullName
     $folder = (New-Item -ItemType Directory -Path "$case/roms").FullName
     if ($Browser -and (Test-Path -LiteralPath $KnownRom)) { Copy-Item -LiteralPath $KnownRom -Destination $folder }
     else { [void](New-Fixture $folder) }
-    if ($Solo) { New-Item -ItemType File -Path "$case/kaillera-fixture-solo.txt" | Out-Null }
-    $player = Start-Player $case $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture
+    if (!$Browser) { Set-Content -LiteralPath "$case/kaillera-fixture-players.txt" -Value $SessionPlayers -Encoding Ascii }
+    $player = Start-Player $case $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture 1 0 1 ([int]($SessionPlayers -lt 3))
     try {
         $window = Find-Window $player 'VirtuaNES-K'
         [VirtuaTest]::Place($window, 80, 80)
@@ -580,11 +591,11 @@ function Test-Kaillera($Fixture, [switch]$Browser, [switch]$Solo) {
         Start-Sleep -Milliseconds 300
         $first = Get-ChildItem "$case/movie" -Filter '*.vmv' | Sort-Object Name | Select-Object -First 1
         Assert-MovieChat $first.FullName 'Kaillera fixture: Kaillera chat and movie'
-        $count = if ($Solo) { 'one player' } else { 'two players' }
-        Write-Output "PASS $GuestBuild Kaillera API fixture ($count), app version, fallback ROM title, chat, movie and state"
+        Assert-Adapter $first.FullName ($SessionPlayers -gt 2)
+        Write-Output "PASS $GuestBuild Kaillera API fixture ($SessionPlayers players), automatic Four Score, app version, ROM title, chat, movie and state"
     } finally { Stop-Player $player }
 
-    if (!$Browser -and !$Solo -and (Test-Path -LiteralPath $KnownRom)) {
+    if (!$Browser -and $SessionPlayers -eq 2 -and (Test-Path -LiteralPath $KnownRom)) {
         $known = (New-Item -ItemType Directory -Path "$case/known-title").FullName
         $folder = (New-Item -ItemType Directory -Path "$known/roms").FullName
         Copy-Item -LiteralPath $KnownRom -Destination "$folder/Renamed.nes"
@@ -613,6 +624,7 @@ json_path=/feed.json
 $directory = Start-Process -WindowStyle Hidden -FilePath $DirectoryExecutable -ArgumentList @('--config', ('"' + "$work/directory.conf" + '"')) -PassThru -RedirectStandardOutput "$work/directory.log" -RedirectStandardError "$work/directory.err"
 $players = @()
 $failures = @()
+$webEvidence = $null
 try {
     [void](Wait-For 'VirtuaNet to listen' { try { (Read-Listing $directoryPort) -eq "END`n" } catch { $false } })
     try { Test-ZippedRom }
@@ -631,7 +643,7 @@ try {
         [IO.File]::WriteAllBytes("$hostDir/NetplayFixture.sav", $save)
 
         try {
-            $players += Start-Player $hostDir $HostBuild $rom $directoryPort $port 1
+            $players += Start-Player $hostDir $HostBuild $rom $directoryPort $port 1 '' 1 0 1 ([int]($count -lt 3))
             $windows += Find-Window $players[0] 'VirtuaNES-K 0.97.1 - NetplayFixture'
             [VirtuaTest]::Place($windows[0], 40, 40)
             [VirtuaTest]::Focus($windows[0])
@@ -652,21 +664,19 @@ try {
             [VirtuaTest]::Command($hostDialog, 1)
             [void](Wait-For 'the optional directory listing' { (Read-Listing $directoryPort) -match "127.0.0.1:$port" })
             [VirtuaTest]::Capture(@($hostDialog), "$case/01-host-waiting.png")
-            $entries = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content | ConvertFrom-Json
+            $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
+            $entries = $json | ConvertFrom-Json
             $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
             if ($listing.nickname -ne 'Host' -or $listing.players -ne $count -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host and game' }
             $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
             if ($html -notmatch 'NES Game Directory' -or $html -notmatch '<td>Host</td>') { throw 'The web listing did not show the configured title and host' }
             if ($count -eq 2 -and $BrowserExe) {
-                try {
-                    Capture-Web "$httpBase/games" "$case/01a-waiting-games-web.png"
-                    Capture-Web "$httpBase/feed.json" "$case/01b-waiting-games-json.png"
-                } catch { $failures += "Directory browser capture - $_"; Write-Warning $failures[-1] }
+                $webEvidence = @{ Folder = $case; Html = $html; Json = $json }
             }
 
             for ($i = 1; $i -lt $count; $i++) {
                 $playerDir = "$case/$($i + 1)"
-                $players += Start-Player $playerDir $GuestBuild '' $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1))
+                $players += Start-Player $playerDir $GuestBuild '' $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1)) ([int]($count -lt 3))
                 $windows += Find-Window $players[$i] 'VirtuaNES-K'
                 [VirtuaTest]::Place($windows[$i], (40 + ($i % 2) * 430), (40 + [Math]::Floor($i / 2) * 325))
                 [VirtuaTest]::Command($windows[$i], 0x80d0)
@@ -776,6 +786,7 @@ try {
             foreach ($i in 1..($count - 1)) {
                 $segments = @(Get-ChildItem "$case/$($i + 1)/movie" -Filter '*.vmv' | Sort-Object Name)
                 Assert-MovieChat $segments[0].FullName 'Host: Movie chat verified'
+                Assert-Adapter $segments[0].FullName ($count -gt 2)
             }
             if ($count -eq 2) {
                 try { Test-AviChat $case $rom $segments[0].FullName }
@@ -801,7 +812,7 @@ try {
                     $false
                 } 8)
             }
-            Write-Output "PASS $count players ($HostBuild host, $GuestBuild guests), delay and ping, native and web directory, ROM, SRAM with binary command bytes, state, chat window and overlay, auto movies, cheat lockout"
+            Write-Output "PASS $count players ($HostBuild host, $GuestBuild guests), automatic Four Score, delay and ping, directories, ROM, SRAM, state, chat window and overlay, movies, cheat lockout"
         } catch {
             $visible = foreach ($proc in $players) {
                 $found = [VirtuaTest]::Find($proc.Id, 'VirtuaNES-K')
@@ -818,14 +829,21 @@ try {
         }
     }
     if ($KailleraFixture) {
-        try { Test-Kaillera (Resolve-Path -LiteralPath $KailleraFixture).Path }
-        catch { $failures += "Kaillera fixture - $_"; Write-Warning $failures[-1] }
-        try { Test-Kaillera (Resolve-Path -LiteralPath $KailleraFixture).Path -Solo }
-        catch { $failures += "Kaillera solo - $_"; Write-Warning $failures[-1] }
+        $dll = (Resolve-Path -LiteralPath $KailleraFixture).Path
+        foreach ($count in 1..4) {
+            try { Test-Kaillera $dll -SessionPlayers $count }
+            catch { $failures += "Kaillera ($count players) - $_"; Write-Warning $failures[-1] }
+        }
     }
     if ($KailleraBrowser) {
         try { Test-Kaillera '' -Browser }
         catch { $failures += "Kaillera browser - $_"; Write-Warning $failures[-1] }
+    }
+    if ($webEvidence) {
+        try {
+            Capture-Web $webEvidence.Html 'text/html' "$($webEvidence.Folder)/01a-waiting-games-web.png"
+            Capture-Web $webEvidence.Json 'text/plain' "$($webEvidence.Folder)/01b-waiting-games-json.png"
+        } catch { $failures += "Directory browser capture - $_"; Write-Warning $failures[-1] }
     }
 } finally {
     if (!$directory.HasExited) { Stop-Process -Id $directory.Id }

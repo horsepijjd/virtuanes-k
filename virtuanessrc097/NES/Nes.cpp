@@ -3102,6 +3102,12 @@ void	NES::GetMovieInfo( WORD& wRecVersion, WORD& wVersion, DWORD& dwRecordFrames
 }
 
 // –ˆƒtƒŒ[ƒ€ŒÄ‚Ño‚·
+void NES::SetNetDeterministic(BOOL enabled, INT players)
+{
+	m_bNetDeterministic = enabled;
+	pad->SetNetFourPlayer(enabled ? (players >= 3 ? 1 : 0) : -1);
+}
+
 BOOL NES::HasEnabledCheats() const
 {
 	for (vector<CHEATCODE>::const_iterator code = m_CheatCode.begin(); code != m_CheatCode.end(); ++code) {

@@ -706,7 +706,7 @@ bool KNetwork::Activate(NES* nes) {
         setup.settings[3] > 1 || setup.settings[4] > 1) return false;
     if (!Host() && !setup.state.empty() && !KValidState(nes, setup.state)) return false;
     nes->SetNetSharedSave(!Host());
-    nes->SetNetDeterministic(TRUE);
+    nes->SetNetDeterministic(TRUE, setup.players);
     if (!KApplySave(nes, setup.save)) {
         nes->SetNetSharedSave(FALSE);
         nes->SetNetDeterministic(FALSE);
@@ -717,9 +717,7 @@ bool KNetwork::Activate(NES* nes) {
     nes->SetIrqType(setup.settings[1]);
     nes->SetFrameIRQmode(setup.settings[2]);
     nes->SetVideoMode(setup.settings[3]);
-    nes->pad->SetNetFourPlayer(setup.players >= 3 || setup.settings[4]);
     if (!KApplySave(nes, setup.save) || (!setup.state.empty() && !KApplyState(nes, setup.state))) {
-        nes->pad->SetNetFourPlayer(-1);
         nes->SetNetDeterministic(FALSE);
         return false;
     }

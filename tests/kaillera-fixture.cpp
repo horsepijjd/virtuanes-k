@@ -7,7 +7,7 @@
 namespace {
 kailleraInfos callbacks;
 bool active;
-bool solo;
+int players;
 }
 
 extern "C" __declspec(dllexport) int WINAPI kailleraInit() { active = false; return 0; }
@@ -30,18 +30,26 @@ extern "C" __declspec(dllexport) int WINAPI kailleraSetInfos(kailleraInfos* info
 }
 
 extern "C" __declspec(dllexport) int WINAPI kailleraSelectServerDialog(HWND) {
-    solo = GetFileAttributesA("kaillera-fixture-solo.txt") != INVALID_FILE_ATTRIBUTES;
+    players = 2;
+    FILE* settings = fopen("kaillera-fixture-players.txt", "rb");
+    if (settings) {
+        int count = fgetc(settings) - '0';
+        if (count >= 1 && count <= 4) players = count;
+        fclose(settings);
+    }
     active = true;
-    return callbacks.gameCallback(callbacks.gameList, 1, solo ? 1 : 2);
+    return callbacks.gameCallback(callbacks.gameList, 1, players);
 }
 
 extern "C" __declspec(dllexport) int WINAPI kailleraModifyPlayValues(void* values, int size) {
     if (!active || size < 1) return -1;
-    if (solo) return size == 1 ? 0 : -1;
+    if (players == 1) return size == 1 ? 0 : -1;
     char* data = static_cast<char*>(values);
-    memcpy(data + size, data, size);
-    if (static_cast<unsigned char>(data[0]) == 0x91) data[size + 1] = 1;
-    return size * 2;
+    for (int slot = 1; slot < players; ++slot) {
+        memcpy(data + slot * size, data, size);
+        if (size > 1 && static_cast<unsigned char>(data[0]) == 0x91) data[slot * size + 1] = static_cast<char>(slot);
+    }
+    return size * players;
 }
 
 extern "C" __declspec(dllexport) int WINAPI kailleraChatSend(char* message) {

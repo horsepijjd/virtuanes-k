@@ -186,7 +186,7 @@ bool KReadRom(NES* nes, KSetup& setup) {
     setup.settings[1] = static_cast<BYTE>(nes->GetIrqType());
     setup.settings[2] = nes->GetFrameIRQmode() ? 1 : 0;
     setup.settings[3] = nes->GetVideoMode() ? 1 : 0;
-    setup.settings[4] = Config.emulator.bFourPlayer ? 1 : 0;
+    setup.settings[4] = 0;
     return true;
 }
 

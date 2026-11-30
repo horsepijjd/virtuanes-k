@@ -312,7 +312,6 @@ void EndModernNetplay(NES* nes) {
 	StopAutomatic(nes);
 	pendingState.clear();
 	nes->SetNetDeterministic(FALSE);
-	nes->pad->SetNetFourPlayer(-1);
 	KNet.Close();
 	PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
 	autoMovieStopped = false;
@@ -410,6 +409,8 @@ static	CHAR	szMes[256];
 
 		if( ret < 0 ) {
 			// Network Error
+			StopAutomatic(g_nes);
+			g_nes->SetNetDeterministic(FALSE);
 			NetPlay.Disconnect();
 			return	FALSE;
 		} else if( ret == 0 ) {
@@ -614,10 +615,10 @@ INT	nNetTimeoutCount = 0;
 				case	EV_NETPLAY_START:
 					autoMovieStopped = false;
 					bEmuPause = FALSE;
-					g_nes->SetNetDeterministic(TRUE);
 					if( g_nes ) {
 						// ˆê‰ž
 						g_nes->MovieStop();
+						g_nes->SetNetDeterministic(TRUE, 2);
 
 						string	pathstr;
 						if( Config.path.bStatePath ) {

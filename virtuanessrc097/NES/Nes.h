@@ -155,7 +155,7 @@ public:
 	void MovieChat(const char* text);
 	BOOL HasEnabledCheats() const;
 	void SetNetSharedSave(BOOL shared) { m_bNetSharedSave = shared; }
-	void SetNetDeterministic(BOOL enabled) { m_bNetDeterministic = enabled; }
+	void SetNetDeterministic(BOOL enabled, INT players = 2);
 	BOOL IsNetDeterministic() const { return m_bNetDeterministic; }
 	BOOL ReadNetState(FILE* file) { return ReadState(file); }
 	void WriteNetState(FILE* file) { WriteState(file); }
