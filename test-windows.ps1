@@ -1,0 +1,833 @@
+param(
+    [ValidateSet('vc6', 'x86', 'x64')][string]$HostBuild = 'vc6',
+    [ValidateSet('vc6', 'x86', 'x64')][string]$GuestBuild = 'x64',
+    [string]$Evidence = "$PSScriptRoot/build/test-evidence",
+    [AllowEmptyCollection()][ValidateSet(2, 3, 4)][int[]]$PlayerCounts = @(2, 3, 4),
+    [string]$KailleraFixture,
+    [string]$OriginalVirtuaNES,
+    [string]$DirectoryExecutable = "$PSScriptRoot/build/directory/release/virtuanet.exe",
+    [string]$KnownRom = "$PSScriptRoot/TESTROM/Mario_Bros.nes",
+    [string]$BrowserExe,
+    [switch]$BrowserWithoutSandbox,
+    [switch]$KailleraBrowser,
+    [switch]$DefaultFocusBehavior
+)
+
+$ErrorActionPreference = 'Stop'
+$root = (New-Item -ItemType Directory -Force -Path $Evidence).FullName
+$work = (New-Item -ItemType Directory -Path (Join-Path $root (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))).FullName
+Write-Output "Test artifacts $(Split-Path -Leaf $work)"
+Add-Type -AssemblyName System.Drawing
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class VirtuaTest {
+    private delegate bool WindowCallback(IntPtr hwnd, IntPtr context);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr context);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr hwnd, WindowCallback callback, IntPtr context);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu, int index);
+    [DllImport("user32.dll")] private static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu, int index);
+    [DllImport("user32.dll")] private static extern uint GetMenuState(IntPtr menu, uint command, uint flags);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] private static extern int GetMenuString(IntPtr menu, uint command, StringBuilder text, int length, uint flags);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+    [DllImport("user32.dll")] public static extern bool CheckRadioButton(IntPtr hwnd, int first, int last, int selected);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, string lp);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] private static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, StringBuilder lp);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+
+    public static IntPtr Find(int process, string caption) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hwnd, IntPtr context) {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != process || !IsWindowVisible(hwnd)) return true;
+            var name = new StringBuilder(256);
+            GetWindowText(hwnd, name, name.Capacity);
+            if (!name.ToString().StartsWith(caption, StringComparison.OrdinalIgnoreCase)) return true;
+            result = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static string DialogText(IntPtr hwnd) {
+        var result = new StringBuilder();
+        EnumChildWindows(hwnd, delegate(IntPtr item, IntPtr context) {
+            var text = new StringBuilder(512);
+            SendMessage(item, 0x0d, (IntPtr)text.Capacity, text);
+            if (text.Length > 0) result.AppendLine(text.ToString());
+            return true;
+        }, IntPtr.Zero);
+        return result.ToString();
+    }
+
+    public static IntPtr OtherWindow(int process, IntPtr main) {
+        IntPtr result = IntPtr.Zero;
+        EnumWindows(delegate(IntPtr hwnd, IntPtr context) {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != process || hwnd == main || !IsWindowVisible(hwnd)) return true;
+            var name = new StringBuilder(256);
+            if (GetWindowText(hwnd, name, name.Capacity) == 0) return true;
+            result = hwnd;
+            return false;
+        }, IntPtr.Zero);
+        return result;
+    }
+
+    public static void Command(IntPtr hwnd, int command) { PostMessage(hwnd, 0x111, (IntPtr)command, IntPtr.Zero); }
+    public static void Key(IntPtr hwnd, int key) {
+        PostMessage(hwnd, 0x100, (IntPtr)key, (IntPtr)1);
+        PostMessage(hwnd, 0x101, (IntPtr)key, new IntPtr(unchecked((int)0xc0000001)));
+    }
+    private static IntPtr FindMenu(IntPtr hwnd, IntPtr menu, uint command) {
+        for (int i = 0; i < GetMenuItemCount(menu); ++i) {
+            if (GetMenuItemID(menu, i) == command) return menu;
+            IntPtr submenu = GetSubMenu(menu, i);
+            if (submenu == IntPtr.Zero) continue;
+            SendMessage(hwnd, 0x117, submenu, (IntPtr)i);
+            IntPtr result = FindMenu(hwnd, submenu, command);
+            if (result != IntPtr.Zero) return result;
+        }
+        return IntPtr.Zero;
+    }
+    public static string MenuText(IntPtr hwnd, uint command) {
+        var label = new StringBuilder(128);
+        GetMenuString(FindMenu(hwnd, GetMenu(hwnd), command), command, label, label.Capacity, 0);
+        return label.ToString();
+    }
+    public static bool MenuEnabled(IntPtr hwnd, uint command) {
+        return (GetMenuState(FindMenu(hwnd, GetMenu(hwnd), command), command, 0) & 3) == 0;
+    }
+    public static void SetText(IntPtr dialog, int field, string text) { SendMessage(GetDlgItem(dialog, field), 0x0c, IntPtr.Zero, text); }
+    public static bool ChooseFile(IntPtr dialog, string path) {
+        IntPtr edit = GetDlgItem(dialog, 0x480);
+        if (edit == IntPtr.Zero) {
+            IntPtr combo = GetDlgItem(dialog, 0x47c);
+            if (combo == IntPtr.Zero) combo = dialog;
+            EnumChildWindows(combo, delegate(IntPtr item, IntPtr context) {
+                var type = new StringBuilder(40);
+                GetClassName(item, type, type.Capacity);
+                if (!IsWindowVisible(item) || type.ToString() != "Edit") return true;
+                edit = item;
+                return false;
+            }, IntPtr.Zero);
+        }
+        if (edit == IntPtr.Zero) return false;
+        SendMessage(edit, 0x0c, IntPtr.Zero, path);
+        PostMessage(dialog, 0x111, (IntPtr)1, GetDlgItem(dialog, 1));
+        return true;
+    }
+    public static void SetCheck(IntPtr dialog, int field, bool value) { SendMessage(GetDlgItem(dialog, field), 0xf1, (IntPtr)(value ? 1 : 0), IntPtr.Zero); }
+    public static void Select(IntPtr dialog, int field, int index) { SendMessage(GetDlgItem(dialog, field), 0x14e, (IntPtr)index, IntPtr.Zero); }
+    public static void ChooseCombo(IntPtr dialog, int field, int index) {
+        Select(dialog, field, index);
+        SendMessage(dialog, 0x111, (IntPtr)(0x10000 | field), GetDlgItem(dialog, field));
+    }
+    public static string FirstGame(IntPtr dialog) {
+        var label = new StringBuilder(512);
+        SendMessage(GetDlgItem(dialog, 8114), 0x189, IntPtr.Zero, label);
+        return label.ToString();
+    }
+    public static string Read(IntPtr dialog, int field) {
+        var text = new StringBuilder(256);
+        SendMessage(GetDlgItem(dialog, field), 0x0d, (IntPtr)256, text);
+        return text.ToString();
+    }
+    public static void Type(IntPtr hwnd, string text) {
+        foreach (char c in text) PostMessage(hwnd, 0x102, (IntPtr)c, IntPtr.Zero);
+    }
+    public static void Place(IntPtr hwnd, int x, int y) { SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x11); }
+    public static void Focus(IntPtr hwnd) { SetForegroundWindow(hwnd); }
+    public static bool ComposerCursor(string path) {
+        using (var image = new Bitmap(path)) {
+            for (int y = image.Height - 15; y < image.Height - 3; ++y) {
+                for (int x = 24; x < 39; ++x) {
+                    int lit = 0;
+                    for (int col = x; col < x + 4; ++col) {
+                        Color c = image.GetPixel(col, y);
+                        if (c.R > 220 && c.G > 220 && c.B > 220) ++lit;
+                    }
+                    if (lit == 4) return true;
+                }
+            }
+            return false;
+        }
+    }
+    public static bool SameCaption(string reference, string candidate) {
+        using (var first = new Bitmap(reference))
+        using (var next = new Bitmap(candidate)) {
+            int count = 0;
+            if (first.Height != next.Height) return false;
+            for (int y = next.Height - 32; y < next.Height - 2; ++y) {
+                for (int x = 14; x < Math.Min(255, next.Width); ++x) {
+                    Color a = first.GetPixel(x, y);
+                    Color b = next.GetPixel(x, y);
+                    bool onA = a.R > 220 && a.G > 220 && a.B > 220;
+                    bool onB = b.R > 220 && b.G > 220 && b.B > 220;
+                    if (onA != onB) return false;
+                    if (onA) ++count;
+                }
+            }
+            return count > 20;
+        }
+    }
+    public static void CaptureAviChat(string enabled, string disabled, string path) {
+        const int bytes = 256 * 240 * 3;
+        byte[] on = null, off = null;
+        int index = 0;
+        using (var reader = new BinaryReader(File.OpenRead(enabled))) {
+            foreach (byte[] frame in AviFrames(reader, reader.BaseStream.Length)) {
+                if (WhitePixels(frame) > 16) { on = frame; break; }
+                ++index;
+            }
+        }
+        if (on == null) throw new InvalidOperationException("AVI with chat has no chat pixels.");
+        using (var reader = new BinaryReader(File.OpenRead(disabled))) {
+            int current = 0;
+            foreach (byte[] frame in AviFrames(reader, reader.BaseStream.Length)) {
+                if (current++ == index) off = frame;
+                if (WhitePixels(frame) != 0) throw new InvalidOperationException("AVI with chat disabled contains overlay pixels.");
+            }
+        }
+        if (off == null || on.Length != bytes || off.Length != bytes) throw new InvalidOperationException("AVI frames are missing.");
+        using (var image = new Bitmap(512, 240)) {
+            for (int y = 0; y < 240; ++y) {
+                for (int x = 0; x < 256; ++x) {
+                    int offset = ((239 - y) * 256 + x) * 3;
+                    image.SetPixel(x, y, Color.FromArgb(off[offset + 2], off[offset + 1], off[offset]));
+                    image.SetPixel(x + 256, y, Color.FromArgb(on[offset + 2], on[offset + 1], on[offset]));
+                }
+            }
+            image.Save(path, ImageFormat.Png);
+        }
+    }
+    private static int WhitePixels(byte[] frame) {
+        int count = 0;
+        for (int i = 0; i < 45 * 256 * 3; i += 3)
+            if (frame[i] >= 235 && frame[i + 1] >= 235 && frame[i + 2] >= 235) ++count;
+        return count;
+    }
+    private static System.Collections.Generic.IEnumerable<byte[]> AviFrames(BinaryReader reader, long end) {
+        Stream stream = reader.BaseStream;
+        while (stream.Position + 8 <= end) {
+            string type = Encoding.ASCII.GetString(reader.ReadBytes(4));
+            uint count = reader.ReadUInt32();
+            long next = stream.Position + count;
+            if (next > end || count == 0) { if (count == 0) continue; yield break; }
+            if ((type == "RIFF" || type == "LIST") && count >= 4) {
+                stream.Position += 4;
+                foreach (byte[] frame in AviFrames(reader, next)) yield return frame;
+            } else if ((type == "00db" || type == "00dc") && count == 256 * 240 * 3) {
+                yield return reader.ReadBytes((int)count);
+            }
+            stream.Position = next + (count & 1);
+        }
+    }
+    public static void Capture(IntPtr[] windows, string path) {
+        var captures = new Bitmap[windows.Length];
+        int width = 0, height = 0;
+        try {
+            for (int i = 0; i < windows.Length; ++i) {
+                SetWindowPos(windows[i], IntPtr.Zero, 0, 0, 0, 0, 3);
+                SetForegroundWindow(windows[i]);
+                Thread.Sleep(160);
+                Rect rect;
+                if (!GetWindowRect(windows[i], out rect)) throw new InvalidOperationException("Window missing.");
+                var bitmap = new Bitmap(rect.right - rect.left, rect.bottom - rect.top);
+                using (Graphics graphics = Graphics.FromImage(bitmap)) {
+                    try { graphics.CopyFromScreen(rect.left, rect.top, 0, 0, bitmap.Size); }
+                    catch (System.ComponentModel.Win32Exception) {
+                        IntPtr dc = graphics.GetHdc();
+                        try { if (!PrintWindow(windows[i], dc, 2)) throw; }
+                        finally { graphics.ReleaseHdc(dc); }
+                    }
+                }
+                captures[i] = bitmap;
+                width += bitmap.Width;
+                height = Math.Max(height, bitmap.Height);
+            }
+            using (var output = new Bitmap(width, height)) {
+                using (Graphics graphics = Graphics.FromImage(output)) {
+                    graphics.Clear(Color.FromArgb(32, 34, 39));
+                    int x = 0;
+                    foreach (Bitmap capture in captures) { graphics.DrawImageUnscaled(capture, x, 0); x += capture.Width; }
+                }
+                output.Save(path, ImageFormat.Png);
+            }
+        } finally { foreach (Bitmap capture in captures) if (capture != null) capture.Dispose(); }
+    }
+}
+'@
+
+function Wait-For($Description, [scriptblock]$Condition, [int]$Seconds = 12) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $result = & $Condition
+        if ($result) { return $result }
+        Start-Sleep -Milliseconds 70
+    } while ($timer.Elapsed.TotalSeconds -lt $Seconds)
+    throw "Timed out waiting for $Description"
+}
+
+function Find-Window($Process, $Title) {
+    Wait-For "$Title in PID $($Process.Id)" {
+        $window = [VirtuaTest]::Find($Process.Id, $Title)
+        if ($window -ne [IntPtr]::Zero) { $window }
+        elseif ($Process.HasExited) { throw "Emulator exited ($($Process.ExitCode))" }
+        else {
+            $problem = [VirtuaTest]::Find($Process.Id, 'ERROR')
+            if ($problem -ne [IntPtr]::Zero) { throw ('Emulator error ' + [VirtuaTest]::DialogText($problem)) }
+        }
+    }
+}
+
+function Free-Port {
+    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+    $probe.Start()
+    try { $probe.LocalEndpoint.Port } finally { $probe.Stop() }
+}
+
+function New-Fixture($Folder) {
+    $image = New-Object byte[] (16 + 16384 + 8192)
+    [byte[]]$header = 0x4e,0x45,0x53,0x1a,1,1,2,0
+    [Array]::Copy($header, $image, $header.Length)
+    [byte[]]$code = 0x78,0xd8,0xa2,0xff,0x9a,0xa9,0,0x8d,0,0x20,0x8d,1,0x20,
+        0xa9,0x3f,0x8d,6,0x20,0xa9,0,0x8d,6,0x20,0xa9,0x21,0x8d,7,0x20,
+        0x4c,0x1c,0x80
+    [Array]::Copy($code, 0, $image, 16, $code.Length)
+    foreach ($index in 0x3ffa,0x3ffc,0x3ffe) { $image[16 + $index + 1] = 0x80 }
+    [IO.File]::WriteAllBytes((Join-Path $Folder 'NetplayFixture.nes'), $image)
+    return (Join-Path $Folder 'NetplayFixture.nes')
+}
+
+function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0, $Fixture = '', $ShowChat = 1, $ChatWindow = 0, $LiveChat = 1) {
+    New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+    foreach ($file in 'VirtuaNES-K.exe','English.vlp') {
+        Copy-Item -LiteralPath "$PSScriptRoot/build/$Build/$file" -Destination $Folder
+    }
+    $dll = "$PSScriptRoot/build/$Build/kailleraclient.dll"
+    if (Test-Path -LiteralPath $dll) { Copy-Item -LiteralPath $dll -Destination $Folder }
+    if ($Fixture) { Copy-Item -LiteralPath $Fixture -Destination "$Folder/kailleraclient.dll" -Force }
+    @"
+[General]
+DoubleExecute=0
+[Emulation]
+Background=$(if ($DefaultFocusBehavior) {0} else {1})
+[Graphics]
+SystemMemory=1
+[Path]
+SavePathUse=0
+[Movie]
+AutoOffline=$Offline
+AutoNetplay=1
+AutoKaillera=1
+RecordChat=1
+PlayChat=$ShowChat
+ChatWindow=$ChatWindow
+LiveChat=$LiveChat
+LoopPlay=1
+[Netplay]
+TransferROM=1
+TransferState=1
+WaitingGameDirectory=127.0.0.1:$DirectoryPort
+RecentPort00=$Port
+"@ | Set-Content -Encoding Ascii -LiteralPath "$Folder/VirtuaNES.ini"
+    $params = @{ FilePath = "$Folder/VirtuaNES-K.exe"; WorkingDirectory = $Folder; PassThru = $true }
+    if ($Rom) { $params.ArgumentList = '"' + $Rom + '"' }
+    Start-Process @params
+}
+
+function Stop-Player($Process) {
+    if (!$Process.HasExited) {
+        $window = [VirtuaTest]::Find($Process.Id, 'VirtuaNES-K')
+        if ($window -ne [IntPtr]::Zero) { [void][VirtuaTest]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+        if (!$Process.WaitForExit(3500)) { Stop-Process -Id $Process.Id -Force }
+    }
+}
+
+function Read-Listing($Port, $Command = 'LIST2') {
+    $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $Port)
+    try {
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 1500
+        $query = [Text.Encoding]::ASCII.GetBytes("$Command`n")
+        $stream.Write($query, 0, $query.Length)
+        $reader = [IO.StreamReader]::new($stream)
+        $reader.ReadToEnd()
+    } finally { $client.Dispose() }
+}
+
+function Find-File($Folder, $Filter) {
+    Get-ChildItem -LiteralPath $Folder -Filter $Filter -Recurse -File | Select-Object -First 1 -ExpandProperty FullName
+}
+
+function Assert-MovieChat($Movie, $Text) {
+    $vmv = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($Movie))
+    if ($vmv.Contains($Text)) { throw "Chat was embedded in $Movie" }
+    if (!(Test-Path -LiteralPath "$Movie.chat") -or ![IO.File]::ReadAllText("$Movie.chat").Contains($Text)) {
+        throw "Chat missing from $Movie.chat"
+    }
+}
+
+function Capture-Web($Url, $Picture) {
+    $arguments = @(
+        '--headless=new','--disable-gpu','--no-first-run','--disable-background-networking',
+        ('--user-data-dir="' + "$work/browser-data" + '"'), '--window-size=1000,620',
+        ('--screenshot="' + $Picture + '"'), $Url)
+    if ($BrowserWithoutSandbox) { $arguments = @('--no-sandbox') + $arguments }
+    $browser = Start-Process -WindowStyle Hidden -FilePath $BrowserExe -PassThru -ArgumentList $arguments `
+        -RedirectStandardError "$Picture.stderr" -RedirectStandardOutput "$Picture.stdout"
+    if (!$browser.WaitForExit(12000)) {
+        Stop-Process -Id $browser.Id
+        throw 'Browser did not finish capturing the waiting list'
+    }
+    if (!(Test-Path -LiteralPath $Picture)) { throw 'Browser screenshot is missing' }
+}
+
+function Test-ZippedRom {
+    $case = (New-Item -ItemType Directory -Path "$work/zip-header").FullName
+    $rom = New-Fixture $case
+    $image = [IO.File]::ReadAllBytes($rom)
+    $image[12] = 0x44
+    [IO.File]::WriteAllBytes($rom, $image)
+    $zip = "$case/NetplayFixture.zip"
+    Compress-Archive -LiteralPath $rom -DestinationPath $zip
+    $player = Start-Player $case $GuestBuild $zip $directoryPort (Free-Port)
+    try {
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        if ([VirtuaTest]::OtherWindow($player.Id, $window) -ne [IntPtr]::Zero) { throw 'ZIP load opened a confirmation dialog' }
+        [VirtuaTest]::Capture(@($window), "$case/01-zipped-rom.png")
+        Write-Output "PASS $GuestBuild ZIP with nonzero reserved header bytes loaded directly"
+    } finally { Stop-Player $player }
+}
+
+function Test-OfflineMovie {
+    $case = (New-Item -ItemType Directory -Path "$work/offline-chat").FullName
+    $rom = New-Fixture $case
+    $player = Start-Player $case $GuestBuild $rom $directoryPort (Free-Port) 1
+    try {
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $movie = Wait-For 'offline automatic movie' { Find-File $case '*.vmv' }
+        if ([VirtuaTest]::MenuText($window, 0x8ef1) -notmatch '^Kaillera\(&K\).*\tCtrl\+K$') { throw 'Kaillera menu mnemonic or shortcut is missing' }
+        if ([VirtuaTest]::MenuText($window, 0x8ef0) -notmatch '^Automatic Movies and Chat\(&A\).*\tCtrl\+M$') { throw 'Automatic Movies and Chat menu mnemonic or shortcut is missing' }
+        [VirtuaTest]::Command($window, 0x8204)
+        $shortcuts = Wait-For 'shortcut configuration' {
+            $other = [VirtuaTest]::OtherWindow($player.Id, $window)
+            if ($other -ne [IntPtr]::Zero) { $other }
+        }
+        [VirtuaTest]::Capture(@($shortcuts), "$case/01-shortcuts.png")
+        [VirtuaTest]::Command($shortcuts, 2)
+        [VirtuaTest]::Focus($window)
+        [VirtuaTest]::Key($window, 0x54)
+        [VirtuaTest]::Type($window, 'Offline movie note')
+        [VirtuaTest]::Capture(@($window), "$case/02-offline-chat-composer.png")
+        [VirtuaTest]::Type($window, "`r")
+        Start-Sleep -Milliseconds 300
+        [VirtuaTest]::Capture(@($window), "$case/03-offline-chat-sent.png")
+        Start-Sleep -Milliseconds 1500
+        [VirtuaTest]::Command($window, 0x80e3)
+        [void](Wait-For 'offline movie chat companion' { Test-Path -LiteralPath "$movie.chat" })
+        Assert-MovieChat $movie 'Offline movie note'
+        if ([IO.File]::ReadAllText("$movie.chat") -notmatch '(?m)^\d+\tOffline movie note\r?$') { throw 'Offline chat included a nickname' }
+        [VirtuaTest]::Command($window, 0x8ef0)
+        $options = Find-Window $player 'Automatic Movies and Chat'
+        [VirtuaTest]::Capture(@($options), "$case/05-independent-chat-options.png")
+        [VirtuaTest]::Command($options, 2)
+        Write-Output 'PASS menu mnemonics and shortcuts, default T offline chat, and separate VMV chat companion'
+    } finally { Stop-Player $player }
+
+    if ($OriginalVirtuaNES) {
+        $stock = (New-Item -ItemType Directory -Path "$case/original-097").FullName
+        foreach ($file in 'VirtuaNES.exe','English.vlp') { Copy-Item -LiteralPath "$OriginalVirtuaNES/$file" -Destination $stock }
+        $config = "[Graphics]`r`nSystemMemory=1`r`n[Movie]`r`nLoopPlay=1`r`n[Emulation]`r`nBackground=1"
+        $config | Set-Content -Encoding Ascii -LiteralPath "$stock/VirtuaNES.ini"
+        $player = Start-Process -FilePath "$stock/VirtuaNES.exe" -WorkingDirectory $stock -PassThru
+        try {
+            $window = Find-Window $player 'VirtuaNES'
+            [VirtuaTest]::Command($window, 0x8000)
+            $picker = Find-Window $player 'Open'
+            if (![VirtuaTest]::ChooseFile($picker, $rom)) { throw 'Stock ROM picker has no file name field' }
+            $window = Find-Window $player 'VirtuaNES - NetplayFixture'
+            [VirtuaTest]::Command($window, 0x80e2)
+            $picker = Wait-For 'stock movie picker' {
+                $other = [VirtuaTest]::OtherWindow($player.Id, $window)
+                if ($other -ne [IntPtr]::Zero) { $other }
+            }
+            if (![VirtuaTest]::ChooseFile($picker, $movie)) { throw 'Stock movie picker has no file name field' }
+            [void](Wait-For 'stock movie playback to enable Stop' {
+                if ([VirtuaTest]::OtherWindow($player.Id, $window) -eq [IntPtr]::Zero) {
+                    [VirtuaTest]::MenuEnabled($window, 0x80e3)
+                }
+            })
+            [VirtuaTest]::Capture(@($window), "$case/04-original-097-vmv-playback.png")
+            Write-Output 'PASS original VirtuaNES 0.97 opened and played the new VMV'
+        } finally {
+            if (!$player.HasExited) {
+                if ($window) { [void][VirtuaTest]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
+                if (!$player.WaitForExit(2000)) { Stop-Process -Id $player.Id }
+            }
+        }
+    }
+}
+
+function Enter-Kaillera($Process, $Main) {
+    [VirtuaTest]::Command($Main, 0x8ef1)
+}
+
+function Test-AviChat($Case, $Rom, $Movie) {
+    $aviPaths = @()
+    foreach ($enabled in 0,1) {
+        $folder = (New-Item -ItemType Directory -Path "$Case/avi-chat-$enabled").FullName
+        $player = Start-Player $folder $GuestBuild $Rom $directoryPort (Free-Port) 0 '' $enabled
+        $child = $null
+        try {
+            $window = Find-Window $player 'VirtuaNES-K 0.97.1 - '
+            if (![VirtuaTest]::MenuEnabled($window, 0x80e8)) { throw 'AVI conversion is grayed out during gameplay' }
+            [VirtuaTest]::Command($window, 0x80e8)
+            $child = Wait-For 'the standalone converter process' {
+                Get-Process -Name 'VirtuaNES-K' | Where-Object {
+                    $_.Id -ne $player.Id -and $_.Path -eq $player.Path
+                } | Select-Object -First 1
+            }
+            $converter = Find-Window $child ''
+            $avi = "$folder/test.avi"
+            if ([VirtuaTest]::Read($converter, 5003) -ne $Rom) { throw 'Converter did not prefill the running ROM' }
+            Copy-Item -LiteralPath $Rom -Destination "$folder/fixture.nes"
+            Copy-Item -LiteralPath $Movie -Destination "$folder/session.vmv"
+            Copy-Item -LiteralPath "$Movie.chat" -Destination "$folder/session.vmv.chat"
+            [VirtuaTest]::SetText($converter, 5003, '.\fixture.nes')
+            [VirtuaTest]::SetText($converter, 5004, '.\session.vmv')
+            [VirtuaTest]::SetText($converter, 5005, '.\test.avi')
+            $convert = [VirtuaTest]::GetDlgItem($converter, 5006)
+            if (![VirtuaTest]::IsWindowEnabled($convert)) { throw 'The default AVI Convert button is grayed out' }
+            [VirtuaTest]::Capture(@($window, $converter), "$folder/converter-with-rom-open.png")
+            [void][VirtuaTest]::PostMessage($convert, 0xf5, [IntPtr]::Zero, [IntPtr]::Zero)
+            $done = Wait-For 'AVI conversion to finish' {
+                $other = [VirtuaTest]::OtherWindow($child.Id, $converter)
+                if ($other -ne [IntPtr]::Zero) { $other }
+            } 20
+            [VirtuaTest]::Capture(@($done), "$folder/conversion.png")
+            if ([VirtuaTest]::DialogText($done) -notmatch 'Convert Finished' -or !(Test-Path -LiteralPath $avi)) { throw 'AVI converter did not report success' }
+            [VirtuaTest]::Command($done, 1)
+            [VirtuaTest]::Command($converter, 2)
+            $aviPaths += $avi
+        } finally {
+            if ($child -and !$child.WaitForExit(2000)) { Stop-Process -Id $child.Id }
+            Stop-Player $player
+        }
+    }
+    [VirtuaTest]::CaptureAviChat($aviPaths[1], $aviPaths[0], "$Case/07-avi-chat-off-and-on.png")
+    Write-Output 'PASS AVI conversion with recorded chat off and on'
+}
+
+function Test-Kaillera($Fixture, [switch]$Browser, [switch]$Solo) {
+    $case = (New-Item -ItemType Directory -Path "$work/kaillera-$(if ($Browser) {'browser'} elseif ($Solo) {'solo'} else {'fixture'})").FullName
+    $folder = (New-Item -ItemType Directory -Path "$case/roms").FullName
+    if ($Browser -and (Test-Path -LiteralPath $KnownRom)) { Copy-Item -LiteralPath $KnownRom -Destination $folder }
+    else { [void](New-Fixture $folder) }
+    if ($Solo) { New-Item -ItemType File -Path "$case/kaillera-fixture-solo.txt" | Out-Null }
+    $player = Start-Player $case $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture
+    try {
+        $window = Find-Window $player 'VirtuaNES-K'
+        [VirtuaTest]::Place($window, 80, 80)
+        Enter-Kaillera $player $window
+        if ($Browser) {
+            $dialog = Wait-For 'the packaged Kaillera browser' {
+                $other = [VirtuaTest]::OtherWindow($player.Id, $window)
+                if ($other -ne [IntPtr]::Zero) { $other }
+            }
+            [VirtuaTest]::Capture(@($dialog), "$case/01-kaillera-browser.png")
+            [void][VirtuaTest]::PostMessage($dialog, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
+            Write-Output "PASS packaged $GuestBuild Kaillera browser opened"
+            return
+        }
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        [void](Wait-For 'Kaillera automatic movie' { Find-File $case '*.vmv' })
+        if ((Get-Content -Raw "$case/kaillera-fixture-title.txt") -notmatch '^NetplayFixture\.nes \[[\dA-F]{8}\]$') { throw 'Kaillera fallback name has the wrong format' }
+        if ((Get-Content -Raw "$case/kaillera-fixture-app.txt") -ne 'VirtuaNES-K 0.97.1') { throw 'Kaillera app name contains an unexpected version or suffix' }
+        [VirtuaTest]::Key($window, 0x54)
+        Start-Sleep -Milliseconds 90
+        [VirtuaTest]::Type($window, "Kaillera chat and movie`r")
+        Start-Sleep -Milliseconds 200
+        [VirtuaTest]::Capture(@($window), "$case/01-kaillera-chat.png")
+        [VirtuaTest]::Command($window, 0x8150)
+        [void](Wait-For 'Kaillera state slot 0' { Find-File $case '*.st0' })
+        [VirtuaTest]::Command($window, 0x8140)
+        [void](Wait-For 'second Kaillera movie after state transfer' { @(Get-ChildItem "$case/movie" -Filter '*.vmv').Count -ge 2 })
+        [VirtuaTest]::Capture(@($window), "$case/02-kaillera-state.png")
+        [VirtuaTest]::Command($window, 0x80d1)
+        Start-Sleep -Milliseconds 300
+        $first = Get-ChildItem "$case/movie" -Filter '*.vmv' | Sort-Object Name | Select-Object -First 1
+        Assert-MovieChat $first.FullName 'Kaillera fixture: Kaillera chat and movie'
+        $count = if ($Solo) { 'one player' } else { 'two players' }
+        Write-Output "PASS $GuestBuild Kaillera API fixture ($count), app version, fallback ROM title, chat, movie and state"
+    } finally { Stop-Player $player }
+
+    if (!$Browser -and !$Solo -and (Test-Path -LiteralPath $KnownRom)) {
+        $known = (New-Item -ItemType Directory -Path "$case/known-title").FullName
+        $folder = (New-Item -ItemType Directory -Path "$known/roms").FullName
+        Copy-Item -LiteralPath $KnownRom -Destination "$folder/Renamed.nes"
+        $player = Start-Player $known $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture
+        try {
+            $window = Find-Window $player 'VirtuaNES-K'
+            Enter-Kaillera $player $window
+            $window = Find-Window $player 'VirtuaNES-K 0.97.1 - Renamed'
+            [void](Wait-For 'known ROM movie' { Find-File $known '*.vmv' })
+            if ((Get-Content -Raw "$known/kaillera-fixture-title.txt") -ne 'Mario Bros. (World)') { throw 'Compiled database did not recognize the renamed cartridge' }
+            [VirtuaTest]::Capture(@($window), "$case/03-known-rom-title.png")
+            Write-Output 'PASS compiled SHA-256 title for a renamed cartridge'
+        } finally { Stop-Player $player }
+    }
+}
+
+$directoryPort = Free-Port
+$httpPort = Free-Port
+$httpBase = "http://127.0.0.1:$httpPort"
+@"
+native_bind=127.0.0.1:$directoryPort
+web_bind=127.0.0.1:$httpPort
+title=NES Game Directory
+json_path=/feed.json
+"@ | Set-Content -Encoding Ascii -LiteralPath "$work/directory.conf"
+$directory = Start-Process -WindowStyle Hidden -FilePath $DirectoryExecutable -ArgumentList @('--config', ('"' + "$work/directory.conf" + '"')) -PassThru -RedirectStandardOutput "$work/directory.log" -RedirectStandardError "$work/directory.err"
+$players = @()
+$failures = @()
+try {
+    [void](Wait-For 'VirtuaNet to listen' { try { (Read-Listing $directoryPort) -eq "END`n" } catch { $false } })
+    try { Test-ZippedRom }
+    catch { $failures += "ZIP load - $_"; Write-Warning $failures[-1] }
+    try { Test-OfflineMovie }
+    catch { $failures += "Offline movie - $_"; Write-Warning $failures[-1] }
+    foreach ($count in $PlayerCounts) {
+        $case = (New-Item -ItemType Directory -Path "$work/$count-players").FullName
+        $players = @()
+        $windows = @()
+        $dialogs = @()
+        $port = Free-Port
+        $hostDir = (New-Item -ItemType Directory -Path "$case/1").FullName
+        $rom = New-Fixture $hostDir
+        [byte[]]$save = 0..8191 | ForEach-Object { [byte]((($_ * 13) + 0xf0) -band 255) }
+        [IO.File]::WriteAllBytes("$hostDir/NetplayFixture.sav", $save)
+
+        try {
+            $players += Start-Player $hostDir $HostBuild $rom $directoryPort $port 1
+            $windows += Find-Window $players[0] 'VirtuaNES-K 0.97.1 - NetplayFixture'
+            [VirtuaTest]::Place($windows[0], 40, 40)
+            [VirtuaTest]::Focus($windows[0])
+            [void](Wait-For 'offline automatic movie' { Find-File $hostDir '*.vmv' })
+            [VirtuaTest]::Capture(@($windows[0]), "$case/00-offline-movie.png")
+            [VirtuaTest]::Command($windows[0], 0x80d0)
+            $dialogs += Find-Window $players[0] 'VirtuaNES-K Netplay'
+            $hostDialog = $dialogs[0]
+            if ($count -gt 2) {
+                [void][VirtuaTest]::CheckRadioButton($hostDialog, 8100, 8103, 8101)
+                [VirtuaTest]::Command($hostDialog, 8101)
+                [VirtuaTest]::Select($hostDialog, 8104, $count - 3)
+            }
+            [VirtuaTest]::SetText($hostDialog, 8105, [string]$port)
+            [VirtuaTest]::SetText($hostDialog, 8107, 'Host')
+            [VirtuaTest]::SetCheck($hostDialog, 8111, $true)
+            [VirtuaTest]::SetCheck($hostDialog, 8110, $true)
+            [VirtuaTest]::Command($hostDialog, 1)
+            [void](Wait-For 'the optional directory listing' { (Read-Listing $directoryPort) -match "127.0.0.1:$port" })
+            [VirtuaTest]::Capture(@($hostDialog), "$case/01-host-waiting.png")
+            $entries = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content | ConvertFrom-Json
+            $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
+            if ($listing.nickname -ne 'Host' -or $listing.players -ne $count -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host and game' }
+            $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
+            if ($html -notmatch 'NES Game Directory' -or $html -notmatch '<td>Host</td>') { throw 'The web listing did not show the configured title and host' }
+            if ($count -eq 2 -and $BrowserExe) {
+                try {
+                    Capture-Web "$httpBase/games" "$case/01a-waiting-games-web.png"
+                    Capture-Web "$httpBase/feed.json" "$case/01b-waiting-games-json.png"
+                } catch { $failures += "Directory browser capture - $_"; Write-Warning $failures[-1] }
+            }
+
+            for ($i = 1; $i -lt $count; $i++) {
+                $playerDir = "$case/$($i + 1)"
+                $players += Start-Player $playerDir $GuestBuild '' $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1))
+                $windows += Find-Window $players[$i] 'VirtuaNES-K'
+                [VirtuaTest]::Place($windows[$i], (40 + ($i % 2) * 430), (40 + [Math]::Floor($i / 2) * 325))
+                [VirtuaTest]::Command($windows[$i], 0x80d0)
+                $dialogs += Find-Window $players[$i] 'VirtuaNES-K Netplay'
+                $join = $dialogs[$i]
+                [VirtuaTest]::SetText($join, 8107, "Guest$i")
+                [VirtuaTest]::SetText($join, 8106, "127.0.0.1:$port")
+                if ($i -eq 1) {
+                    [VirtuaTest]::Command($join, 8113)
+                    [void](Wait-For 'the directory row in the emulator' { [VirtuaTest]::Read($join, 8115) -match 'Select a game' })
+                    if ([VirtuaTest]::FirstGame($join) -notmatch '^Host - NetplayFixture') { throw 'The emulator listing did not show the host nickname' }
+                    [VirtuaTest]::Capture(@($join), "$case/02-directory-list.png")
+                }
+                if ($count -eq 2) {
+                    [VirtuaTest]::SetCheck($join, 8108, $false)
+                    [VirtuaTest]::Command($join, 1)
+                    [void](Wait-For 'ROM transfer to respect the disabled option' { [VirtuaTest]::Read($join, 8115) -match 'allow ROM transfer' })
+                    [VirtuaTest]::Capture(@($join), "$case/02a-rom-transfer-disabled.png")
+                    [VirtuaTest]::SetCheck($join, 8108, $true)
+                    [VirtuaTest]::SetCheck($join, 8109, $false)
+                    [VirtuaTest]::Command($join, 1)
+                    [void](Wait-For 'host state to require guest opt-in' { [VirtuaTest]::Read($join, 8115) -match 'requires state transfer' })
+                    [VirtuaTest]::Capture(@($join), "$case/02b-state-transfer-disabled.png")
+                    [VirtuaTest]::SetCheck($join, 8109, $true)
+                }
+                [VirtuaTest]::Command($join, 1)
+            }
+
+            [void](Wait-For 'all players and their pings in the host dialog' { [VirtuaTest]::Read($hostDialog, 8115) -eq 'Players ready.' })
+            for ($slot = 0; $slot -lt $count; $slot++) {
+                if ([VirtuaTest]::Read($hostDialog, (8141 + $slot)) -notmatch '^\d+ ms$') { throw "Player $($slot + 1) has no displayed ping" }
+            }
+            if ($count -eq 3) {
+                [VirtuaTest]::ChooseCombo($hostDialog, 8131, 4)
+                foreach ($slot in 1..2) {
+                    [void](Wait-For "player $($slot + 1) to see the shared delay status" { [VirtuaTest]::Read($dialogs[$slot], 8115) -match 'host sets the shared delay' })
+                    if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($dialogs[$slot], 8131))) { throw 'A guest could edit the shared delay' }
+                }
+            }
+            if ($count -eq 4) {
+                [VirtuaTest]::SetCheck($hostDialog, 8130, $false)
+                [VirtuaTest]::Command($hostDialog, 8130)
+                for ($slot = 0; $slot -lt $count; $slot++) {
+                    [void](Wait-For "player $($slot + 1) to see their delay control" { [VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($dialogs[$slot], 8131)) })
+                    [VirtuaTest]::ChooseCombo($dialogs[$slot], 8131, (3 + 2 * $slot))
+                }
+                [VirtuaTest]::Capture([IntPtr[]]$dialogs, "$case/02e-each-players-delay-choice.png")
+            }
+            [VirtuaTest]::Capture(@($hostDialog), "$case/02c-player-pings-and-delay.png")
+            [VirtuaTest]::Command($hostDialog, 1)
+
+            for ($i = 1; $i -lt $count; $i++) {
+                [void](Wait-For "ROM and movie for guest $i" { (Find-File "$case/$($i + 1)" '*.nes') -and (Find-File "$case/$($i + 1)" '*.vmv') })
+            }
+            if ((Read-Listing $directoryPort) -ne "END`n") { throw 'Started game remained listed' }
+            [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/02d-game-input-delay.png")
+            [VirtuaTest]::Command($windows[0], 0x8801)
+            Start-Sleep -Milliseconds 150
+            if ([VirtuaTest]::Find($players[0].Id, 'Cheat') -ne [IntPtr]::Zero) { throw 'Cheat dialog opened during netplay' }
+
+            [VirtuaTest]::Key($windows[0], 0x54)
+            if ($count -eq 2) {
+                $seen = @{}
+                [void](Wait-For 'both blinking cursor phases in the native chat composer' {
+                    $probe = "$case/composer-probe.png"
+                    [VirtuaTest]::Capture(@($windows[0]), $probe)
+                    $cursor = if ([VirtuaTest]::ComposerCursor($probe)) { 'on' } else { 'off' }
+                    if (!$seen.ContainsKey($cursor)) {
+                        Copy-Item -LiteralPath $probe -Destination "$case/03a-composer-cursor-$cursor.png"
+                        $seen[$cursor] = $true
+                    }
+                    $seen.Count -eq 2
+                } 5)
+            }
+            Start-Sleep -Milliseconds 100
+            [VirtuaTest]::Type($windows[0], 'Movie chat verified')
+            [VirtuaTest]::Capture(@($windows[0]), "$case/03-chat-composer.png")
+            [VirtuaTest]::Type($windows[0], "`r")
+            Start-Sleep -Milliseconds 250
+            [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/04-chat-during-game.png")
+            $chatWindow = Find-Window $players[1] 'Netplay chat'
+            [void](Wait-For 'chat window to display the native chat message' { [VirtuaTest]::Read($chatWindow, 8100) -match 'Host: Movie chat verified' })
+            if ([VirtuaTest]::Find($players[0].Id, 'Netplay chat') -ne [IntPtr]::Zero) { throw 'Host chat window ignored its disabled option' }
+            [VirtuaTest]::SetText($chatWindow, 8101, 'Reply from chat window')
+            [VirtuaTest]::Command($chatWindow, 8110)
+            [void](Wait-For 'sent chat-window message' { [VirtuaTest]::Read($chatWindow, 8100) -match 'Guest1: Reply from chat window' })
+            [VirtuaTest]::Capture(@($chatWindow), "$case/04a-separate-chat-window.png")
+
+            [VirtuaTest]::Command($windows[0], 0x8150)
+            [void](Wait-For 'host state slot 0' { Find-File $hostDir '*.st0' })
+            [VirtuaTest]::Command($windows[0], 0x8140)
+            [void](Wait-For 'a new movie after synchronized state load' { @(Get-ChildItem "$case/2/movie" -Filter '*.vmv').Count -ge 2 })
+            [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/05-synchronized-state.png")
+
+            for ($i = 1; $i -lt $count; $i++) {
+                [VirtuaTest]::Command($windows[$i], 0x8150)
+                $statePath = Wait-For "guest $i state slot 0" { Find-File "$case/$($i + 1)" '*.st0' }
+                $bytes = [IO.File]::ReadAllBytes($statePath)
+                $ram = [Text.Encoding]::ASCII.GetString($bytes).IndexOf('RAM DATA')
+                $length = [BitConverter]::ToUInt32($bytes, $ram + 12)
+                $saveStart = $ram + 16 + $length - $save.Length
+                $actual = [Convert]::ToBase64String($bytes, $saveStart, $save.Length)
+                if ($actual -ne [Convert]::ToBase64String($save)) { throw "Guest $i battery save changed during transfer" }
+            }
+            foreach ($window in $windows) { [VirtuaTest]::Command($window, 0x80d1) }
+            Start-Sleep -Milliseconds 300
+            foreach ($i in 1..($count - 1)) {
+                $segments = @(Get-ChildItem "$case/$($i + 1)/movie" -Filter '*.vmv' | Sort-Object Name)
+                Assert-MovieChat $segments[0].FullName 'Host: Movie chat verified'
+            }
+            if ($count -eq 2) {
+                try { Test-AviChat $case $rom $segments[0].FullName }
+                catch { $failures += "AVI chat - $_"; Write-Warning $failures[-1] }
+                $viewer = $players[1]
+                $viewWindow = $windows[1]
+                [VirtuaTest]::Command($viewWindow, 0x80e2)
+                $picker = Wait-For 'the movie picker' {
+                    $other = [VirtuaTest]::OtherWindow($viewer.Id, $viewWindow)
+                    if ($other -ne [IntPtr]::Zero) { $other }
+                }
+                if (![VirtuaTest]::ChooseFile($picker, $segments[0].FullName)) { throw 'Movie picker has no file name field' }
+                $replay = "$case/06-movie-chat-playback.png"
+                $replayProbes = (New-Item -ItemType Directory -Path "$case/replay-probes").FullName
+                [void](Wait-For 'the recorded chat overlay during playback' {
+                    if ([VirtuaTest]::OtherWindow($viewer.Id, $viewWindow) -ne [IntPtr]::Zero) { return $false }
+                    $probe = "$replayProbes/$(Get-Date -Format 'HHmmss-fff').png"
+                    [VirtuaTest]::Capture(@($viewWindow), $probe)
+                    if ([VirtuaTest]::SameCaption("$case/04-chat-during-game.png", $probe)) {
+                        Copy-Item -LiteralPath $probe -Destination $replay
+                        return $true
+                    }
+                    $false
+                } 8)
+            }
+            Write-Output "PASS $count players ($HostBuild host, $GuestBuild guests), delay and ping, native and web directory, ROM, SRAM with binary command bytes, state, chat window and overlay, auto movies, cheat lockout"
+        } catch {
+            $visible = foreach ($proc in $players) {
+                $found = [VirtuaTest]::Find($proc.Id, 'VirtuaNES-K')
+                if ($found -ne [IntPtr]::Zero) { $found }
+            }
+            if ($visible) {
+                try { [VirtuaTest]::Capture([IntPtr[]]$visible, "$case/failure.png") }
+                catch { Write-Warning "Window capture failed: $_" }
+            }
+            $failures += "$count players - $_"
+            Write-Warning $failures[-1]
+        } finally {
+            foreach ($proc in $players) { Stop-Player $proc }
+        }
+    }
+    if ($KailleraFixture) {
+        try { Test-Kaillera (Resolve-Path -LiteralPath $KailleraFixture).Path }
+        catch { $failures += "Kaillera fixture - $_"; Write-Warning $failures[-1] }
+        try { Test-Kaillera (Resolve-Path -LiteralPath $KailleraFixture).Path -Solo }
+        catch { $failures += "Kaillera solo - $_"; Write-Warning $failures[-1] }
+    }
+    if ($KailleraBrowser) {
+        try { Test-Kaillera '' -Browser }
+        catch { $failures += "Kaillera browser - $_"; Write-Warning $failures[-1] }
+    }
+} finally {
+    if (!$directory.HasExited) { Stop-Process -Id $directory.Id }
+}
+if ($failures.Count) { throw ($failures -join "`n") }

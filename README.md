@@ -1,0 +1,48 @@
+# VirtuaNES-K 0.97.1
+
+This fork uses VirtuaNES 0.97. Windows builds are available for Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Keep `VirtuaNES-K.exe`, `English.vlp`, and the matching `kailleraclient.dll` together. Use a separate directory for each player when running multiple copies on one PC.
+
+## Direct netplay
+
+Open **File → NetPlay** or press **Ctrl+N**. Select **Host P2P (2 players)** or **Host built-in server** and choose 3 or 4 players. Other players select **Join by address** and enter the host's address and TCP port. The dialog shows each player's ping. In shared-delay mode, the host chooses the delay for everyone. When the built-in server uses separate delays, each player chooses **Your delay** from their own dialog. **Auto** uses the measured round-trip time. The host presses **Start game** to commit the choices and launch the game. Each player uses their local Player 1 controls. The built-in server enables Four Score inputs for three or four players.
+
+The host supplies the battery save at startup. A guest can receive the host's ROM when both sides enable **Allow ROM transfer**. Turn on **Start from current state** to start from the host's current checkpoint. In a running game, the host can load a save slot for all players if everyone enabled **Allow state transfer**. Received ROMs go in the `received` directory. Guest sessions keep transferred battery data in memory to protect the guest's save file. The direct protocol supports iNES ROMs and standard controllers. The original 0.97 connection dialog is available under **Legacy 0.97**.
+
+Press **T** to compose chat in the game window. A blinking underscore marks the cursor. **Enter** sends and **Esc** cancels. You can also compose chat offline while recording a movie with chat enabled. Offline messages contain the text you enter, and online messages include the sender's nickname. During direct netplay, **File → Netplay Chat Window** opens the separate chat window. **Automatic Movies and Chat** has independent checkboxes for opening this window automatically and showing live messages in the game. Online sessions block cheats, Game Genie, local controller type changes, and other emulator settings that could change the game state.
+
+## Waiting games
+
+The optional waiting-game directory lists the host's nickname, game, address, and player count while the emulator is waiting. Players connect directly to the host for gameplay. The directory is distributed as the independent VirtuaNet project.
+
+```powershell
+cargo run --manifest-path path/to/VirtuaNet/Cargo.toml --offline --release -- 0.0.0.0:7846
+```
+
+In the netplay dialog, enter the server address in **Directory**. A host selects **List my game** to publish the listing. A guest uses **Refresh** and selects a row to fill in the host address. The default directory port is TCP 7846. Use the same build on all peers for the current direct netplay protocol. Use **Legacy 0.97** for the original connection protocol.
+
+## Kaillera and movies
+
+Choose **File → Kaillera** or press **Ctrl+K** to open the client. It scans the configured ROM folder, which defaults to `roms` beside the emulator. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
+
+Kaillera synchronizes the first player's battery save at multiplayer startup and allows the first player to load a synchronized save state during play. A one-player game uses the local save and controller. Set `KailleraTransferState=0` in the `[Netplay]` section of `VirtuaNES.ini` to decline state transfer. All players need a compatible VirtuaNES-K build and matching ROM data.
+
+In **Option → Automatic Movies and Chat** (**Ctrl+M**), enable recording independently for offline play, direct netplay, and Kaillera. Chat recording has its own switch. Recordings use an original VirtuaNES-compatible `.vmv` file and store chat alongside it as `.vmv.chat`. Keep both files together for chat playback. **Show chat during playback and AVI conversion** displays recorded chat in the emulator and includes it in exported AVI frames. You can open the AVI converter while a ROM is running. It preselects that ROM and defaults to uncompressed video.
+
+Automatic movies use the configured movie folder. A synchronized state load closes the current movie and starts a new segment from the loaded state. Offline recording pauses while cheats, tapes, or barcode input would prevent a deterministic replay.
+
+## Build and test
+
+Run from the repository root.
+
+```powershell
+.\build.ps1 -Toolchain vc6 -EnglishPlugin path\to\English.vlp
+.\build.ps1 -Toolchain x86 -EnglishPlugin path\to\English.vlp
+.\build.ps1 -Toolchain x64 -EnglishPlugin path\to\English.vlp -Zlib path\to\zlibstatic.lib
+.\test-windows.ps1 -HostBuild vc6 -GuestBuild x64 -DirectoryExecutable path\to\virtuanet.exe
+```
+
+For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Place the VirtuaNES 0.97 `English.vlp` beside the executable or pass it to `-EnglishPlugin`. To add Kaillera, use `-KailleraClient` with an architecture-matched `kailleraclient.dll`. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
+
+The Windows test uses a generated cartridge and saves screenshots of the running test windows. `-BrowserExe` accepts a Chromium-based browser executable for capturing the web and JSON listings. `-KailleraFixture` accepts a test DLL compiled from `tests/kaillera-fixture.cpp` with the guest build's architecture. The fixture exercises one- and two-player Kaillera sessions locally. `-KailleraBrowser` opens the installed Kaillera DLL. `-OriginalVirtuaNES` accepts a directory containing the stock VirtuaNES 0.97 executable and English language plug-in to test VMV playback against the original emulator.
+
+VirtuaNES is by Norix. See `COPYING.txt` or `virtuanessrc097/Doc/Copying.txt` for its GPL license. The release catalog extracted from `cheats.bml` includes ROM hashes and titles used for game identification.

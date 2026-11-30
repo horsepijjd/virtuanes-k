@@ -1,0 +1,15 @@
+/build/
+/TESTROM/
+*.dll
+*.exe
+*.ini
+*.mv
+*.vmv
+*.vmv.chat
+*.vlp
+*.obj
+*.opt
+*.pdb
+*.sav
+*.st?
+desktop.ini
