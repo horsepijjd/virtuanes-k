@@ -197,6 +197,15 @@ bool KCheckRom(KBytes& data, const BYTE expected[32]) {
            Hash(&data[0], static_cast<DWORD>(data.size()), hash) && !memcmp(hash, expected, 32);
 }
 
+std::string KKailleraTitle(const char* path) {
+    KBytes image;
+    size_t offset, size;
+    if (!OriginalImage(path, image, offset, size)) return "";
+    std::string title = GameName(path, &image[offset], static_cast<DWORD>(size));
+    // Preserve the CRC suffix when Kaillera's title limit trims a long filename.
+    return title.size() > 120 ? title.substr(0, 109) + title.substr(title.size() - 11) : title;
+}
+
 void KScanRoms(const std::string& directory, std::map<std::string, std::string>& names) {
     WIN32_FIND_DATA item;
     std::string prefix = directory;
@@ -210,12 +219,8 @@ void KScanRoms(const std::string& directory, std::map<std::string, std::string>&
         std::string ext = CPathlib::SplitExt(item.cFileName);
         if (lstrcmpi(ext.c_str(), ".nes") && lstrcmpi(ext.c_str(), ".zip") &&
             lstrcmpi(ext.c_str(), ".lzh") && lstrcmpi(ext.c_str(), ".rar") && lstrcmpi(ext.c_str(), ".cab")) continue;
-        KBytes image;
-        size_t offset, size;
-        if (!OriginalImage(path.c_str(), image, offset, size)) continue;
-        std::string title = GameName(path.c_str(), &image[offset], static_cast<DWORD>(size));
-        // Preserve the CRC suffix when Kaillera's title limit trims a long filename.
-        if (title.size() > 120) title = title.substr(0, 109) + title.substr(title.size() - 11);
+        std::string title = KKailleraTitle(path.c_str());
+        if (title.empty()) continue;
         std::map<std::string, std::string>::iterator match = names.find(title);
         if (match == names.end() || lstrcmpi(path.c_str(), match->second.c_str()) < 0) names[title] = path;
     } while (FindNextFile(search, &item));

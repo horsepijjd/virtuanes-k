@@ -12,7 +12,8 @@
 #define WM_KNET_KAILLERA_LOAD (WM_APP + 131)
 #define WM_KNET_KAILLERA_RESUME (WM_APP + 132)
 #define WM_KNET_CHAT_UPDATE (WM_APP + 133)
-enum { KMaxDelay = 20 };
+#define WM_KNET_CHAT_SEND (WM_APP + 134)
+enum { KMaxDelay = 20, KMaxPlayers = 4 };
 
 class NES;
 
@@ -50,7 +51,7 @@ public:
     int Poll();
     void Close();
     bool Activate(NES* nes);
-    bool Kaillera(HWND parent);
+    bool Kaillera(HWND parent, const char* currentRom);
     bool KailleraOpen() const { return kailleraParent != NULL; }
     bool Connected() const { return active != 0; }
     bool Ready() const { return result == 1; }
@@ -62,7 +63,8 @@ public:
     void RecordChat(const std::string& text) { Received(text); }
     void TakeChat(std::vector<std::string>& messages);
     void QueueWindowChat(const std::string& text);
-    void TakeWindowChat(std::vector<std::string>& messages);
+    void ResetWindowChat();
+    bool TakeWindowChat(std::vector<std::string>& messages);
     void Interrupt() { if (Connected()) KAtomicSet(&cancel, 1); }
     const KSetup& Result() const { return setup; }
     const char* Error() const { return error.c_str(); }
@@ -100,6 +102,7 @@ private:
     BYTE localInputs[KMaxDelay + 1];
     CRITICAL_SECTION chatLock;
     std::vector<std::string> outgoing, incoming, windowChat;
+    bool windowChatReset;
     HWND kailleraParent;
     NES* kailleraNes;
     std::map<std::string, std::string> kailleraGames;
@@ -111,6 +114,7 @@ extern volatile LONG KTyping;
 bool KReadRom(NES* nes, KSetup& setup);
 bool KCheckRom(KBytes& data, const BYTE identity[32]);
 void KScanRoms(const std::string& directory, std::map<std::string, std::string>& names);
+std::string KKailleraTitle(const char* path);
 bool KReadFile(const char* path, KBytes& data, size_t limit);
 bool KWriteFile(const char* path, const KBytes& data);
 bool KCaptureState(NES* nes, KBytes& data);

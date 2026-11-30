@@ -10,9 +10,7 @@ namespace {
 struct Dialog {
     NES* nes;
     bool waiting;
-    bool starting;
     bool host;
-    int players;
     std::vector<std::string> addresses;
 };
 
@@ -36,11 +34,12 @@ std::string Text(HWND window, int id) {
 }
 
 void Controls(HWND window, const Dialog& dialog) {
-    bool multi = Checked(window, IDC_K_HOSTMULTI);
-    bool host = multi || Checked(window, IDC_K_HOST2);
+    bool host = Checked(window, IDC_K_HOST);
     bool idle = !dialog.waiting;
-    for (int i = IDC_K_HOST2; i <= IDC_K_JOIN; ++i) Enable(window, i, idle);
-    Enable(window, IDC_K_PLAYERS, idle && multi);
+    int players = idle ? 0 : KNet.WaitingPlayers();
+    bool starting = !idle && KNet.Starting();
+    Enable(window, IDC_K_HOST, idle);
+    Enable(window, IDC_K_JOIN, idle);
     Enable(window, IDC_K_PORT, idle && host);
     Enable(window, IDC_K_ADDRESS, idle && !host);
     Enable(window, IDC_K_NICK, idle);
@@ -52,19 +51,19 @@ void Controls(HWND window, const Dialog& dialog) {
     Enable(window, IDC_K_DIRECTORY, idle);
     Enable(window, IDC_K_BROWSE, idle);
     Enable(window, IDC_K_GAMES, idle);
-    bool separate = host ? multi && !Checked(window, IDC_K_SAME_DELAY) : KNet.SeparateDelay();
+    bool separate = host ? (idle || players > 2) && !Config.netplay.bKSameDelay : KNet.SeparateDelay();
     bool guestMayChoose = idle || (KNet.WaitingSlot() > 0 && separate && !KNet.Starting());
-    if (!host && !idle && KNet.WaitingSlot() > 0) Check(window, IDC_K_SAME_DELAY, !separate);
-    Enable(window, IDC_K_SAME_DELAY, host && multi && !dialog.starting);
-    Enable(window, IDC_K_DELAY1, host ? !dialog.starting : guestMayChoose);
+    if (host || (!idle && KNet.WaitingSlot() > 0)) Check(window, IDC_K_SAME_DELAY, !separate);
+    Enable(window, IDC_K_SAME_DELAY, host && (idle || players > 2) && !starting);
+    Enable(window, IDC_K_DELAY1, host ? !starting : guestMayChoose);
     SetDlgItemText(window, IDC_K_DELAY_LABEL, host && !separate ? "Shared delay" : "Your delay");
-    Enable(window, IDOK, idle || (dialog.host && !dialog.starting && KNet.WaitingPlayers() == dialog.players));
+    Enable(window, IDOK, idle || (dialog.host && !starting && players >= 2));
 }
 
 void Start(HWND window, Dialog& dialog) {
     KSetup setup;
-    setup.host = Checked(window, IDC_K_HOST2) || Checked(window, IDC_K_HOSTMULTI);
-    setup.separateDelay = Checked(window, IDC_K_HOSTMULTI) && !Checked(window, IDC_K_SAME_DELAY);
+    setup.host = Checked(window, IDC_K_HOST);
+    setup.separateDelay = setup.host && !Config.netplay.bKSameDelay;
     setup.inputDelay = ChosenDelay(window);
     setup.romTransfer = Checked(window, IDC_K_ROM);
     setup.stateTransfer = Checked(window, IDC_K_STATE);
@@ -72,12 +71,9 @@ void Start(HWND window, Dialog& dialog) {
     Config.netplay.bKState = setup.stateTransfer;
     if (setup.host) {
         Config.netplay.nKHostDelay = setup.inputDelay;
-        Config.netplay.bKSameDelay = Checked(window, IDC_K_SAME_DELAY);
     } else Config.netplay.nKGuestDelay = setup.inputDelay;
     GetDlgItemText(window, IDC_K_DIRECTORY, Config.netplay.szKDirectory, sizeof(Config.netplay.szKDirectory));
 
-    if (Checked(window, IDC_K_HOSTMULTI))
-        setup.players = 3 + static_cast<int>(SendDlgItemMessage(window, IDC_K_PLAYERS, CB_GETCURSEL, 0, 0));
     setup.address = Text(window, IDC_K_ADDRESS);
     setup.nick = Text(window, IDC_K_NICK);
     if (setup.nick.empty()) setup.nick = "Player";
@@ -120,18 +116,15 @@ void Start(HWND window, Dialog& dialog) {
         return;
     }
     dialog.host = setup.host;
-    dialog.players = setup.players;
     dialog.waiting = true;
-    dialog.starting = false;
     Controls(window, dialog);
     SetTimer(window, 1, 100, NULL);
 }
 
 void StartWaitingGame(HWND window, Dialog& dialog) {
-    if (!dialog.host || dialog.starting || KNet.WaitingPlayers() != dialog.players) return;
+    if (!dialog.host || KNet.Starting() || KNet.WaitingPlayers() < 2) return;
     KNet.SetInputDelay(ChosenDelay(window));
     KNet.StartHost();
-    dialog.starting = true;
     Controls(window, dialog);
 }
 
@@ -140,10 +133,7 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
     if (message == WM_INITDIALOG) {
         dialog = reinterpret_cast<Dialog*>(lParam);
         SetWindowLongPtr(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(dialog));
-        CheckRadioButton(window, IDC_K_HOST2, IDC_K_JOIN, dialog->nes ? IDC_K_HOST2 : IDC_K_JOIN);
-        SendDlgItemMessage(window, IDC_K_PLAYERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("3"));
-        SendDlgItemMessage(window, IDC_K_PLAYERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("4"));
-        SendDlgItemMessage(window, IDC_K_PLAYERS, CB_SETCURSEL, 0, 0);
+        CheckRadioButton(window, IDC_K_HOST, IDC_K_JOIN, dialog->nes ? IDC_K_HOST : IDC_K_JOIN);
         SendDlgItemMessage(window, IDC_K_NICK, EM_SETLIMITTEXT, 32, 0);
         SendDlgItemMessage(window, IDC_K_DIRECTORY, EM_SETLIMITTEXT, 127, 0);
         SetDlgItemText(window, IDC_K_PORT, Config.netplay.szRecentPort[0]);
@@ -173,7 +163,6 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
                 SetDlgItemText(window, IDC_K_STATUS, KNet.Error());
                 KNet.Close();
                 dialog->waiting = false;
-                dialog->starting = false;
                 SetDlgItemText(window, IDOK, "Connect");
                 Controls(window, *dialog);
             }
@@ -183,10 +172,9 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
         int slot = KNet.WaitingSlot();
         if (dialog->host) {
             int ready = KNet.WaitingPlayers();
-            if (ready < dialog->players) dialog->starting = false;
-            if (dialog->starting) strcpy(text, "Starting game and transferring data...");
-            else if (ready == dialog->players) strcpy(text, "Players ready.");
-            else sprintf(text, "Waiting for players (%d of %d)", ready, dialog->players);
+            if (KNet.Starting()) strcpy(text, "Starting game and transferring data...");
+            else if (ready < 2) strcpy(text, "Waiting for a player to join...");
+            else sprintf(text, "%d players connected.", ready);
             SetDlgItemText(window, IDC_K_STATUS, text);
             SetDlgItemText(window, IDOK, "Start game");
         } else if (KNet.Starting()) SetDlgItemText(window, IDC_K_STATUS, "Starting game and transferring data...");
@@ -248,18 +236,18 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
             int row = static_cast<int>(SendDlgItemMessage(window, IDC_K_GAMES, LB_GETCURSEL, 0, 0));
             if (row < 0 || static_cast<size_t>(row) >= dialog->addresses.size()) return TRUE;
             SetDlgItemText(window, IDC_K_ADDRESS, dialog->addresses[row].c_str());
-            CheckRadioButton(window, IDC_K_HOST2, IDC_K_JOIN, IDC_K_JOIN);
+            CheckRadioButton(window, IDC_K_HOST, IDC_K_JOIN, IDC_K_JOIN);
             ShowDelay(window, Config.netplay.nKGuestDelay);
             Controls(window, *dialog);
             if (HIWORD(wParam) == LBN_DBLCLK) Start(window, *dialog);
             return TRUE;
         }
-        case IDC_K_HOST2: case IDC_K_HOSTMULTI: case IDC_K_JOIN:
+        case IDC_K_HOST: case IDC_K_JOIN:
             Check(window, IDC_K_SAME_DELAY, Config.netplay.bKSameDelay);
             ShowDelay(window, Checked(window, IDC_K_JOIN) ? Config.netplay.nKGuestDelay : Config.netplay.nKHostDelay);
             Controls(window, *dialog);
             return TRUE;
-        case IDC_K_STATE: case IDC_K_PLAYERS:
+        case IDC_K_STATE:
             Controls(window, *dialog);
             return TRUE;
     }
@@ -301,9 +289,7 @@ INT_PTR KNetDialog(HWND owner, NES* nes) {
     Dialog dialog;
     dialog.nes = nes;
     dialog.waiting = false;
-    dialog.starting = false;
     dialog.host = false;
-    dialog.players = 2;
     return DialogBoxParam(CApp::GetInstance(), MAKEINTRESOURCE(IDD_K_NETPLAY), owner, NetProc, reinterpret_cast<LPARAM>(&dialog));
 }
 

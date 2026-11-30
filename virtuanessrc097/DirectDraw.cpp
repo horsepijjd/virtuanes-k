@@ -109,6 +109,31 @@ static	BYTE	lzTVlayer[] = {
 };
 
 // メモリから１バイト取ってくる
+namespace {
+enum { glyphSize = 6, atlasColumns = 8, chatMargin = 8, chatLineHeight = 8 };
+
+int OverlayGlyph(unsigned char character) {
+	const int upper = toupper(character);
+	return (upper >= ' ' && upper <= '_' ? upper : '?') - ' ';
+}
+
+void WrapChat(const char* text, std::vector<std::string>& lines) {
+	const size_t columns = (CDirectDraw::SCREEN_WIDTH - 2 * chatMargin) / glyphSize;
+	while (*text) {
+		size_t length = strlen(text);
+		const char* end = text + (length < columns ? length : columns);
+		if (*end && *end != ' ') {
+			const char* space = end;
+			while (space > text && space[-1] != ' ') --space;
+			if (space > text + 1) end = space - 1;
+		}
+		lines.push_back(std::string(text, end - text));
+		text = end;
+		while (*text == ' ') ++text;
+	}
+}
+}
+
 static __inline INT	mgetc( LPBYTE& inbuf, INT& bufsize )
 {
 	if( bufsize <= 0 )
@@ -254,6 +279,10 @@ CDirectDraw::CDirectDraw()
 
 	ZEROMEMORY( m_szInfo, sizeof(m_szInfo) );
 	ZEROMEMORY( m_szMess, sizeof(m_szMess) );
+	InitializeCriticalSection(&m_messageLock);
+	m_bMessage = FALSE;
+	m_dwMessageTime = 0;
+	m_chatMessage = m_chatPrompt = false;
 
 	// MMX detect
 	{
@@ -301,6 +330,7 @@ CDirectDraw::CDirectDraw()
 CDirectDraw::~CDirectDraw()
 {
 	ReleaseDDraw();
+	DeleteCriticalSection(&m_messageLock);
 
 #if	COMUSE
 	COM::Release();
@@ -501,7 +531,7 @@ DDBLTFX		ddbltfx;
 
 		m_bGDI = FALSE;
 		m_bScreenMode = bScreenMode;
-		m_bMessage = FALSE;
+		SetMessageString(NULL);
 
 		if( !m_bScreenMode ) {
 		// ウインドウ
@@ -1527,23 +1557,28 @@ DDSURFACEDESC2	ddsd;
 		RenderString( x, y, m_szInfo );
 	}
 	// Message string
-	if( m_bMessage ) {
-		if( !KTyping && timeGetTime()-m_dwMessageTime > 1500 ) {
-			m_bMessage = FALSE;
-		}
-		if( strlen(m_szMess) > 0 ) {
-			INT	x, y, o;
-
-			x = bDoubleWidth ? 16 : 8;
-			o = m_bAllLine ? 8 : 0;
-			y = bDoubleHeight ? (SCREEN_HEIGHT*2-36+o*2) : (SCREEN_HEIGHT-18+o);
-
-			if (KTyping && m_szMess[0] == '>' && ((timeGetTime() - m_dwMessageTime) / 500) % 2 == 0) {
-				CHAR prompt[INFOSTR_SIZE + 2];
-				lstrcpyn(prompt, m_szMess, INFOSTR_SIZE + 1);
-				lstrcat(prompt, "_");
-				RenderString(x, y, prompt);
-			} else RenderString(x, y, m_szMess);
+	CHAR message[sizeof(m_szMess) + 1];
+	EnterCriticalSection(&m_messageLock);
+	DWORD messageAge = timeGetTime() - m_dwMessageTime;
+	if (!KTyping && messageAge > 1500) m_bMessage = FALSE;
+	bool chatMessage = m_chatMessage;
+	bool chatPrompt = m_chatPrompt && KTyping;
+	lstrcpyn(message, m_bMessage ? m_szMess : "", sizeof(message));
+	LeaveCriticalSection(&m_messageLock);
+	if (*message) {
+		const INT x = chatMargin * (bDoubleWidth ? 2 : 1);
+		const INT scale = bDoubleHeight ? 2 : 1;
+		const INT bottom = (SCREEN_HEIGHT - 18 + (m_bAllLine ? 8 : 0)) * scale;
+		if (!chatMessage) RenderString(x, bottom, message);
+		else {
+			if (chatPrompt) lstrcat(message, "_");
+			std::vector<std::string> lines;
+			WrapChat(message, lines);
+			if (chatPrompt && (messageAge / 500) % 2 != 0)
+				lines.back()[lines.back().size() - 1] = ' ';
+			INT y = bottom - static_cast<INT>(lines.size() - 1) * chatLineHeight * scale;
+			for (size_t line = 0; line < lines.size(); ++line, y += chatLineHeight * scale)
+				RenderString(x, y, lines[line].c_str());
 		}
 	}
 	// DiskAccessLamp
@@ -1895,18 +1930,63 @@ void	CDirectDraw::SetInfoString( LPCSTR str )
 // Message string
 void	CDirectDraw::SetMessageString( LPCSTR str )
 {
-	if( str ) {
-		if( strlen(str) > INFOSTR_SIZE ) {
-			memcpy( m_szMess, str, INFOSTR_SIZE );
-			m_szMess[INFOSTR_SIZE] = '\0';
-		} else {
-			strcpy( m_szMess, str );
+	SetOverlayMessage(str, false, false);
+}
+
+void CDirectDraw::SetChatString(LPCSTR text, bool prompt)
+{
+	SetOverlayMessage(text, true, prompt);
+}
+
+void CDirectDraw::SetOverlayMessage(LPCSTR text, bool chat, bool prompt)
+{
+	EnterCriticalSection(&m_messageLock);
+	m_bMessage = text && *text;
+	m_chatMessage = chat;
+	m_chatPrompt = prompt;
+	lstrcpyn(m_szMess, text ? text : "", chat ? sizeof(m_szMess) : INFOSTR_SIZE + 1);
+	m_dwMessageTime = timeGetTime();
+	LeaveCriticalSection(&m_messageLock);
+}
+
+void CDirectDraw::DrawAviChat(LPBYTE frame, LPCSTR text)
+{
+	if (!text || !*text) return;
+	std::vector<std::string> lines;
+	WrapChat(text, lines);
+
+	// The same 4-bit, bottom-up glyph atlas used by the DirectDraw text surface.
+	DWORD decodedSize, compressedSize;
+	memcpy(&decodedSize, lzAscii, sizeof(decodedSize));
+	memcpy(&compressedSize, lzAscii + 4, sizeof(compressedSize));
+	std::vector<BYTE> atlas(decodedSize);
+	LZdecode(lzAscii + 8, &atlas[0], compressedSize);
+	const BITMAPINFOHEADER* header = reinterpret_cast<const BITMAPINFOHEADER*>(&atlas[0]);
+	const RGBQUAD* palette = reinterpret_cast<const RGBQUAD*>(&atlas[header->biSize]);
+	const BYTE* pixels = reinterpret_cast<const BYTE*>(palette + 16);
+	const INT stride = ((header->biWidth * 4 + 31) / 32) * 4;
+
+	INT y = SCREEN_HEIGHT - 18 - static_cast<INT>(lines.size() - 1) * chatLineHeight;
+	for (size_t line = 0; line < lines.size(); ++line, y += chatLineHeight) {
+		INT x = chatMargin;
+		for (size_t letter = 0; letter < lines[line].size(); ++letter, x += glyphSize) {
+			INT glyph = OverlayGlyph(lines[line][letter]);
+			INT left = (glyph % atlasColumns) * glyphSize;
+			INT top = (glyph / atlasColumns) * glyphSize;
+			for (INT row = 0; row < glyphSize; ++row) {
+				const BYTE* source = pixels + (header->biHeight - 1 - top - row) * stride;
+				BYTE* output = frame + ((SCREEN_HEIGHT - 1 - y - row) * SCREEN_WIDTH + x) * 3;
+				for (INT column = left; column < left + glyphSize; ++column, output += 3) {
+					INT index = column % 2 ? source[column / 2] & 15 : source[column / 2] >> 4;
+					const RGBQUAD& color = palette[index];
+					if (color.rgbBlue || color.rgbGreen || color.rgbRed) {
+						output[0] = color.rgbBlue;
+						output[1] = color.rgbGreen;
+						output[2] = color.rgbRed;
+					}
+				}
+			}
 		}
-		m_bMessage = TRUE;
-		m_dwMessageTime = ::timeGetTime();
-	} else {
-		m_bMessage = FALSE;
-		m_szMess[0] = '\0';
 	}
 }
 
@@ -1951,7 +2031,7 @@ void	CDirectDraw::RenderString( INT x, INT y, LPCSTR str )
 	}
 
 	while( *str ) {
-		ch = toupper(*str)-0x20;
+		ch = OverlayGlyph(*str);
 		rcS.left   = (ch%8)*6;
 		rcS.right  = rcS.left+6;
 		rcS.top    = (ch/8)*6;

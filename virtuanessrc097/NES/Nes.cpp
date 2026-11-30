@@ -33,6 +33,7 @@
 #include "mapper.h"
 
 #include "DirectDraw.h"
+#include "KNet.h"
 #include "DirectSound.h"
 #include "DirectInput.h"
 
@@ -2791,6 +2792,7 @@ DEBUGOUT( "NES::MoviePlay\n" );
 		m_movieChat.Open(fname, false);
 		m_bMoviePlay = TRUE;
 		m_bMovieExport = exportVideo;
+		if (!exportVideo) KNet.ResetWindowChat();
 		m_movieChatUntil = 0;
 		m_MovieStep = 0;
 	} catch( CHAR* str ) {
@@ -2883,6 +2885,7 @@ DEBUGOUT( "NES::MovieRec\n" );
 		m_hedMovie.MovieOffset = ::ftell( m_fpMovie );
 		m_movieChat.Open(fname, true);
 		m_bMovieRec = TRUE;
+		PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
 		m_MovieStep = m_MovieStepTotal = 0;
 //		m_MovieVersion = 0x0300;
 		m_MovieVersion = 0x0400;
@@ -3019,6 +3022,7 @@ DEBUGOUT( "NES::MovieAppendRec\n" );
 		m_movieChat.Open(fname, m_MovieStep == 0);
 		m_movieChat.DiscardFrom(m_MovieStep);
 		m_bMovieRec = TRUE;
+		PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
 	} catch( CHAR* str ) {
 		DEBUGOUT( "Movie record error. %s\n", str );
 		FCLOSE( m_fpMovie );
@@ -3089,6 +3093,7 @@ DEBUGOUT( "NES::MovieStop\n" );
 		SetFrameIRQmode( m_saveFrameIRQ );
 		SetVideoMode   ( m_saveVideoMode );
 	}
+	if (!m_bMovieExport) PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
 
 	return	TRUE;
 }
@@ -3157,10 +3162,13 @@ void NES::MovieChat(const char* text)
 
 void NES::ShowMovieChat(const char* text)
 {
-	if (!text || !Config.movie.bPlayChat) return;
+	if (!text) return;
 	lstrcpyn(m_movieChatText, text, sizeof(m_movieChatText));
 	m_movieChatUntil = m_MovieStep + (LONG)(nescfg->FrameRate * 1.5) + 1;
-	if (!m_bMovieExport) DirectDraw.SetMessageString(m_movieChatText);
+	if (!m_bMovieExport) {
+		KNet.QueueWindowChat(text);
+		if (Config.movie.bPlayChat) DirectDraw.SetChatString(m_movieChatText);
+	}
 }
 
 void	NES::Movie()
@@ -3366,7 +3374,7 @@ void	NES::Movie()
 
 		dwData = (((DWORD)PadBuf[3])<<24)|(((DWORD)PadBuf[2])<<16)|(((DWORD)PadBuf[1])<<8)|((DWORD)PadBuf[0]);
 		pad->SetSyncData( dwData );
-		ShowMovieChat(m_movieChat.AtFrame(m_MovieStep));
+		while (const char* chat = m_movieChat.NextAtFrame(m_MovieStep)) ShowMovieChat(chat);
 
 		// ÉJÉEÉìÉ^ëùÇ‚Ç∑
 		m_MovieStep++;

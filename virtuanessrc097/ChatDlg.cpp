@@ -88,6 +88,17 @@ void	CChatDlg::Destroy()
 	}
 }
 
+void CChatDlg::Clear()
+{
+	if (m_hWnd) SetDlgItemText(m_hWnd, IDC_NCT_MESSAGE, "");
+}
+
+void CChatDlg::SetWritable(bool writable)
+{
+	EnableWindow(GetDlgItem(m_hWnd, IDC_NCT_EDIT), writable);
+	EnableWindow(GetDlgItem(m_hWnd, IDC_NCT_SEND), writable);
+}
+
 void CChatDlg::Append(const char* text)
 {
 	if (!m_hWnd) return;
@@ -120,7 +131,7 @@ void	CChatDlg::SetEditText()
 		}
 
 		if (m_native) {
-			if (KNet.Connected() && !KNet.IsKaillera()) KNet.Chat(szText);
+			SendMessage(CApp::GetHWnd(), WM_KNET_CHAT_SEND, 0, reinterpret_cast<LPARAM>(szText));
 			return;
 		}
 		string	str;

@@ -473,62 +473,6 @@ DLGMSG	CAviConvDlg::OnTimer( DLGMSGPARAM )
 	return	FALSE;
 }
 
-namespace {
-class AviChatOverlay {
-public:
-	AviChatOverlay() : dc(NULL), bitmap(NULL), previous(NULL), pixels(NULL) {}
-	~AviChatOverlay() {
-		if (previous) SelectObject(dc, previous);
-		if (bitmap) DeleteObject(bitmap);
-		if (dc) DeleteDC(dc);
-	}
-	bool Draw(BYTE* frame, const char* text) {
-		if (!text || !*text) return true;
-		if (!pixels && !Create()) return false;
-		const size_t bytes = CDirectDraw::SCREEN_WIDTH * CDirectDraw::SCREEN_HEIGHT * 3;
-		memcpy(pixels, frame, bytes);
-		RECT area = { 8, CDirectDraw::SCREEN_HEIGHT - 43, CDirectDraw::SCREEN_WIDTH - 8, CDirectDraw::SCREEN_HEIGHT - 5 };
-		RECT extent = area;
-		UINT style = DT_NOPREFIX | DT_WORDBREAK | DT_END_ELLIPSIS;
-		DrawText(dc, text, -1, &extent, style | DT_CALCRECT);
-		LONG height = extent.bottom - extent.top;
-		if (height < area.bottom - area.top) area.top = area.bottom - height;
-		RECT shadow = area;
-		OffsetRect(&shadow, 1, 1);
-		SetTextColor(dc, RGB(0, 0, 0));
-		DrawText(dc, text, -1, &shadow, style);
-		SetTextColor(dc, RGB(255, 255, 255));
-		DrawText(dc, text, -1, &area, style);
-		GdiFlush();
-		memcpy(frame, pixels, bytes);
-		return true;
-	}
-private:
-	bool Create() {
-		BITMAPINFO info;
-		ZeroMemory(&info, sizeof(info));
-		info.bmiHeader.biSize = sizeof(info.bmiHeader);
-		info.bmiHeader.biWidth = CDirectDraw::SCREEN_WIDTH;
-		info.bmiHeader.biHeight = CDirectDraw::SCREEN_HEIGHT;
-		info.bmiHeader.biPlanes = 1;
-		info.bmiHeader.biBitCount = 24;
-		info.bmiHeader.biCompression = BI_RGB;
-		dc = CreateCompatibleDC(NULL);
-		if (!dc) return false;
-		bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, NULL, 0);
-		if (!bitmap || !pixels) return false;
-		previous = SelectObject(dc, bitmap);
-		SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-		SetBkMode(dc, TRANSPARENT);
-		return previous != NULL;
-	}
-	HDC dc;
-	HBITMAP bitmap;
-	HGDIOBJ previous;
-	void* pixels;
-};
-}
-
 DWORD	WINAPI	CAviConvDlg::ThreadProc( LPVOID lpVoid )
 {
 CAviConvDlg*	pAviConvDlg = (CAviConvDlg*)lpVoid;
@@ -546,7 +490,6 @@ INT	FrameDivider = pAviConvDlg->m_FrameDivider;
 BOOL	bFinish = FALSE;
 
 double	Samples = 0.0;
-AviChatOverlay chat;
 
 	pAviConvDlg->m_FrameNo = 0;
 	pAviConvDlg->m_StartTime = pAviConvDlg->m_FinishTime = ::timeGetTime();
@@ -628,7 +571,7 @@ _render_loop:
 #endif
 				}
 
-				if (!chat.Draw(pScreen, pNes->GetPlaybackChat())) throw "Could not draw movie chat.";
+				CDirectDraw::DrawAviChat(pScreen, pNes->GetPlaybackChat());
 				if( !AviWriter.WriteVideo( (const char*)pScreen ) ) {
 					throw	"Write error.(video)";
 				}

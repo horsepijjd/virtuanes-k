@@ -61,13 +61,10 @@ void MovieChatLog::DiscardFrom(long frame) {
     }
 }
 
-const char* MovieChatLog::AtFrame(long frame) {
-    const char* text = NULL;
-    while (next < entries.size() && entries[next].frame <= frame) {
-        if (entries[next].frame == frame) text = entries[next].text.c_str();
-        ++next;
-    }
-    return text;
+const char* MovieChatLog::NextAtFrame(long frame) {
+    while (next < entries.size() && entries[next].frame < frame) ++next;
+    if (next < entries.size() && entries[next].frame == frame) return entries[next++].text.c_str();
+    return NULL;
 }
 
 bool MovieChatLog::Save() const {

@@ -192,7 +192,25 @@ public static class VirtuaTest {
             return count > 20;
         }
     }
-    public static void CaptureAviChat(string enabled, string disabled, string path) {
+    private static string GlyphMask(Bitmap image, Rectangle region, out int height) {
+        var pixels = new System.Collections.Generic.List<Point>();
+        int left = region.Right, top = region.Bottom, bottom = region.Top;
+        for (int y = region.Top; y < region.Bottom; ++y) {
+            for (int x = region.Left; x < region.Right; ++x) {
+                Color color = image.GetPixel(x, y);
+                if (color.R <= 220 || color.G <= 220 || color.B <= 220) continue;
+                pixels.Add(new Point(x, y));
+                left = Math.Min(left, x);
+                top = Math.Min(top, y);
+                bottom = y;
+            }
+        }
+        height = pixels.Count == 0 ? 0 : bottom - top + 1;
+        var mask = new StringBuilder();
+        foreach (Point dot in pixels) mask.AppendFormat("{0},{1};", dot.X - left, dot.Y - top);
+        return mask.ToString();
+    }
+    public static void CaptureAviChat(string enabled, string disabled, string live, string path) {
         const int bytes = 256 * 240 * 3;
         byte[] on = null, off = null;
         int index = 0;
@@ -220,6 +238,13 @@ public static class VirtuaTest {
                 }
             }
             image.Save(path, ImageFormat.Png);
+            int aviHeight, liveHeight;
+            string aviMask = GlyphMask(image, new Rectangle(256, 176, 256, 64), out aviHeight);
+            using (var screenshot = new Bitmap(live)) {
+                string liveMask = GlyphMask(screenshot, new Rectangle(14, screenshot.Height - 64, 250, 62), out liveHeight);
+                if (aviHeight <= 6 || liveHeight <= 6) throw new InvalidOperationException("The long chat did not wrap in both views.");
+                if (liveMask != aviMask) throw new InvalidOperationException("AVI chat pixels differ from the VirtuaNES live font.");
+            }
         }
     }
     private static int WhitePixels(byte[] frame) {
@@ -456,16 +481,39 @@ function Test-OfflineMovie {
         [VirtuaTest]::Type($window, "`r")
         Start-Sleep -Milliseconds 300
         [VirtuaTest]::Capture(@($window), "$case/03-offline-chat-sent.png")
+        if (![VirtuaTest]::MenuEnabled($window, 0x8ef2)) { throw 'The chat window is not available during offline recording' }
+        [VirtuaTest]::Command($window, 0x8ef2)
+        $chat = Find-Window $player 'Movie chat'
+        if ([VirtuaTest]::Read($chat, 8100) -notmatch 'Offline movie note') { throw 'Earlier movie chat is missing from the window' }
+        $localLine = 'This long local message wraps across the screen and is sent directly from the offline movie chat window.'
+        [VirtuaTest]::SetText($chat, 8101, $localLine)
+        [VirtuaTest]::Command($chat, 8110)
+        [void](Wait-For 'the movie chat window to display the sent message' { [VirtuaTest]::Read($chat, 8100).Contains($localLine) })
+        [VirtuaTest]::Capture(@($window, $chat), "$case/06-offline-recording-chat-window.png")
         Start-Sleep -Milliseconds 1500
         [VirtuaTest]::Command($window, 0x80e3)
         [void](Wait-For 'offline movie chat companion' { Test-Path -LiteralPath "$movie.chat" })
         Assert-MovieChat $movie 'Offline movie note'
         if ([IO.File]::ReadAllText("$movie.chat") -notmatch '(?m)^\d+\tOffline movie note\r?$') { throw 'Offline chat included a nickname' }
+        Assert-MovieChat $movie $localLine
+        [void][VirtuaTest]::PostMessage($chat, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
         [VirtuaTest]::Command($window, 0x8ef0)
         $options = Find-Window $player 'Automatic Movies and Chat'
         [VirtuaTest]::Capture(@($options), "$case/05-independent-chat-options.png")
         [VirtuaTest]::Command($options, 2)
-        Write-Output 'PASS menu mnemonics and shortcuts, default T offline chat, and separate VMV chat companion'
+        [VirtuaTest]::Command($window, 0x80e2)
+        $picker = Wait-For 'offline movie picker' {
+            $other = [VirtuaTest]::OtherWindow($player.Id, $window)
+            if ($other -ne [IntPtr]::Zero -and $other -ne $chat -and $other -ne $options) { $other }
+        }
+        if (![VirtuaTest]::ChooseFile($picker, $movie)) { throw 'Movie picker has no file name field' }
+        [void](Wait-For 'the chat window menu to enable during playback' { [VirtuaTest]::MenuEnabled($window, 0x8ef2) })
+        [VirtuaTest]::Command($window, 0x8ef2)
+        $chat = Find-Window $player 'Movie chat'
+        if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($chat, 8101))) { throw 'Playback chat window accepts input' }
+        [void](Wait-For 'recorded chat in the playback transcript' { [VirtuaTest]::Read($chat, 8100).Contains($localLine) })
+        [VirtuaTest]::Capture(@($window, $chat), "$case/07-offline-playback-chat-window.png")
+        Write-Output 'PASS menu shortcuts, offline chat window in recording and playback, wrapped chat, and separate VMV chat companion'
     } finally { Stop-Player $player }
 
     if ($OriginalVirtuaNES) {
@@ -548,19 +596,24 @@ function Test-AviChat($Case, $Rom, $Movie) {
             Stop-Player $player
         }
     }
-    [VirtuaTest]::CaptureAviChat($aviPaths[1], $aviPaths[0], "$Case/07-avi-chat-off-and-on.png")
-    Write-Output 'PASS AVI conversion with recorded chat off and on'
+    [VirtuaTest]::CaptureAviChat($aviPaths[1], $aviPaths[0], "$Case/04-chat-during-game.png", "$Case/07-avi-chat-off-and-on.png")
+    Write-Output 'PASS AVI conversion with chat off and on, wrapping, and the same glyph pixels as live chat'
 }
 
 function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
     $case = (New-Item -ItemType Directory -Path "$work/kaillera-$(if ($Browser) {'browser'} else {"$SessionPlayers-players"})").FullName
     $folder = (New-Item -ItemType Directory -Path "$case/roms").FullName
+    $openedRom = ''
     if ($Browser -and (Test-Path -LiteralPath $KnownRom)) { Copy-Item -LiteralPath $KnownRom -Destination $folder }
+    elseif (!$Browser -and $SessionPlayers -eq 1) {
+        $outside = (New-Item -ItemType Directory -Path "$case/other-folder").FullName
+        $openedRom = New-Fixture $outside
+    }
     else { [void](New-Fixture $folder) }
     if (!$Browser) { Set-Content -LiteralPath "$case/kaillera-fixture-players.txt" -Value $SessionPlayers -Encoding Ascii }
-    $player = Start-Player $case $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture 1 0 1 ([int]($SessionPlayers -lt 3))
+    $player = Start-Player $case $GuestBuild $openedRom $directoryPort (Free-Port) 0 $Fixture 1 0 1 ([int]($SessionPlayers -lt 3))
     try {
-        $window = Find-Window $player 'VirtuaNES-K'
+        $window = Find-Window $player $(if ($openedRom) { 'VirtuaNES-K 0.97.1 - NetplayFixture' } else { 'VirtuaNES-K' })
         [VirtuaTest]::Place($window, 80, 80)
         Enter-Kaillera $player $window
         if ($Browser) {
@@ -592,6 +645,10 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
         $first = Get-ChildItem "$case/movie" -Filter '*.vmv' | Sort-Object Name | Select-Object -First 1
         Assert-MovieChat $first.FullName 'Kaillera fixture: Kaillera chat and movie'
         Assert-Adapter $first.FullName ($SessionPlayers -gt 2)
+        if ($openedRom) {
+            if (Get-ChildItem -LiteralPath $folder -File) { throw 'Kaillera copied the external ROM into the configured folder' }
+            Write-Output 'PASS Kaillera identified and hosted an opened ROM outside the configured ROM folder'
+        }
         Write-Output "PASS $GuestBuild Kaillera API fixture ($SessionPlayers players), automatic Four Score, app version, ROM title, chat, movie and state"
     } finally { Stop-Player $player }
 
@@ -638,9 +695,10 @@ try {
         $dialogs = @()
         $port = Free-Port
         $hostDir = (New-Item -ItemType Directory -Path "$case/1").FullName
-        $rom = New-Fixture $hostDir
+        $romFolder = (New-Item -ItemType Directory -Path "$case/opened-roms").FullName
+        $rom = New-Fixture $romFolder
         [byte[]]$save = 0..8191 | ForEach-Object { [byte]((($_ * 13) + 0xf0) -band 255) }
-        [IO.File]::WriteAllBytes("$hostDir/NetplayFixture.sav", $save)
+        [IO.File]::WriteAllBytes("$romFolder/NetplayFixture.sav", $save)
 
         try {
             $players += Start-Player $hostDir $HostBuild $rom $directoryPort $port 1 '' 1 0 1 ([int]($count -lt 3))
@@ -652,22 +710,18 @@ try {
             [VirtuaTest]::Command($windows[0], 0x80d0)
             $dialogs += Find-Window $players[0] 'VirtuaNES-K Netplay'
             $hostDialog = $dialogs[0]
-            if ($count -gt 2) {
-                [void][VirtuaTest]::CheckRadioButton($hostDialog, 8100, 8103, 8101)
-                [VirtuaTest]::Command($hostDialog, 8101)
-                [VirtuaTest]::Select($hostDialog, 8104, $count - 3)
-            }
             [VirtuaTest]::SetText($hostDialog, 8105, [string]$port)
             [VirtuaTest]::SetText($hostDialog, 8107, 'Host')
             [VirtuaTest]::SetCheck($hostDialog, 8111, $true)
             [VirtuaTest]::SetCheck($hostDialog, 8110, $true)
             [VirtuaTest]::Command($hostDialog, 1)
             [void](Wait-For 'the optional directory listing' { (Read-Listing $directoryPort) -match "127.0.0.1:$port" })
+            if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($hostDialog, 1))) { throw 'The host can start before a player joins' }
             [VirtuaTest]::Capture(@($hostDialog), "$case/01-host-waiting.png")
             $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
             $entries = $json | ConvertFrom-Json
             $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
-            if ($listing.nickname -ne 'Host' -or $listing.players -ne $count -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host and game' }
+            if ($listing.nickname -ne 'Host' -or $listing.players -ne 4 -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, capacity, and game' }
             $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
             if ($html -notmatch 'NES Game Directory' -or $html -notmatch '<td>Host</td>') { throw 'The web listing did not show the configured title and host' }
             if ($count -eq 2 -and $BrowserExe) {
@@ -703,9 +757,12 @@ try {
                     [VirtuaTest]::SetCheck($join, 8109, $true)
                 }
                 [VirtuaTest]::Command($join, 1)
+                [void](Wait-For "admission of player $($i + 1)" { [VirtuaTest]::Read($hostDialog, 8115) -eq "$($i + 1) players connected." })
+                if (![VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($hostDialog, 1))) { throw 'Start game must be available as soon as two players are connected' }
+                if ($i -eq 1 -and $count -gt 2) { [VirtuaTest]::Capture(@($hostDialog), "$case/02c-two-connected-with-open-slots.png") }
             }
 
-            [void](Wait-For 'all players and their pings in the host dialog' { [VirtuaTest]::Read($hostDialog, 8115) -eq 'Players ready.' })
+            [void](Wait-For 'all players and their pings in the host dialog' { [VirtuaTest]::Read($hostDialog, 8115) -eq "$count players connected." })
             for ($slot = 0; $slot -lt $count; $slot++) {
                 if ([VirtuaTest]::Read($hostDialog, (8141 + $slot)) -notmatch '^\d+ ms$') { throw "Player $($slot + 1) has no displayed ping" }
             }
@@ -752,7 +809,7 @@ try {
                 } 5)
             }
             Start-Sleep -Milliseconds 100
-            [VirtuaTest]::Type($windows[0], 'Movie chat verified')
+            [VirtuaTest]::Type($windows[0], 'Movie chat verified on this screen. Long messages wrap at spaces and keep the final words.')
             [VirtuaTest]::Capture(@($windows[0]), "$case/03-chat-composer.png")
             [VirtuaTest]::Type($windows[0], "`r")
             Start-Sleep -Milliseconds 250

@@ -129,6 +129,10 @@ protected:
 	WNDCMD OnKMovieCfg(WNDCMDPARAM);
 	WNDCMD OnKChatWindow(WNDCMDPARAM);
 	WNDMSG OnKChatUpdate(WNDMSGPARAM);
+	WNDMSG OnKChatSend(WNDMSGPARAM);
+	bool CanOpenKChatWindow();
+	bool PrepareKChatWindow();
+	void SendKChat(const char* text);
 	void ShowKChatWindow(bool focus);
 	WNDCMD OnKaillera(WNDCMDPARAM);
 	WNDCMD		OnGameOptionCfg( WNDCMDPARAM );

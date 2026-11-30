@@ -20,6 +20,8 @@ public:
 	BOOL	Create( HWND hWndParent, bool native = false );
 	bool IsNative() const { return m_hWnd && m_native; }
 	void Append(const char* text);
+	void Clear();
+	void SetWritable(bool writable);
 	void	Destroy();
 
 	// Set Message

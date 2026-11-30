@@ -104,6 +104,7 @@ WND_ON_MESSAGE(WM_KNET_KAILLERA_LOAD, OnKKailleraLoad)
 WND_ON_MESSAGE(WM_KNET_KAILLERA_RESUME, OnKKailleraResume)
 WND_ON_MESSAGE(WM_CHAR, OnKChatChar)
 WND_ON_MESSAGE(WM_KNET_CHAT_UPDATE, OnKChatUpdate)
+WND_ON_MESSAGE(WM_KNET_CHAT_SEND, OnKChatSend)
 WND_ON_MESSAGE( WM_NETPLAY_CLOSE, OnNetPlayClose )
 WND_ON_MESSAGE( WM_NETPLAY_ERROR, OnNetPlayError )
 WND_ON_MESSAGE( WM_VNS_CHATPOPUP, OnNetPlayChatPopup )
@@ -1501,7 +1502,8 @@ WNDCMD	CMainFrame::OnNetPlayConnectLegacy( WNDCMDPARAM )
 
 	CNetPlayDlg	dlg;
 	if( dlg.DoModal( m_hWnd ) == IDOK ) {
-		if( !m_ChatDlg.m_hWnd ) {
+		if( !m_ChatDlg.m_hWnd || m_ChatDlg.IsNative() ) {
+			m_ChatDlg.Destroy();
 			m_ChatDlg.Create( NULL );
 		}
 		::ShowWindow( m_ChatDlg.m_hWnd, SW_SHOW );
@@ -1524,9 +1526,8 @@ namespace {
 std::string typedChat;
 
 void DrawChatPrompt() {
-	const size_t length = typedChat.size();
-	std::string prompt = ">" + typedChat.substr(length > 29 ? length - 29 : 0);
-	DirectDraw.SetMessageString(prompt.c_str());
+	std::string prompt = ">" + typedChat;
+	DirectDraw.SetChatString(prompt.c_str(), true);
 }
 
 bool LoadReceivedRom(NES* nes, const KSetup& setup, std::string& path) {
@@ -1591,6 +1592,7 @@ WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 	}
 	if (!m_bMenu) OnFullScreenGDI(FALSE);
 	if (KNet.Connected()) {
+		m_ChatDlg.Destroy();
 		while (Emu.IsPausing()) Emu.Resume();
 		if (Config.movie.bChatWindow && m_bMenu) ShowKChatWindow(false);
 	} else Emu.Resume();
@@ -1600,7 +1602,7 @@ WNDCMD CMainFrame::OnKaillera(WNDCMDPARAM)
 {
 	if (NetPlay.IsConnect() || KNet.KailleraOpen() || !NetPlay.IsNetPlay()) return;
 	if (!m_bMenu) OnFullScreenGDI(TRUE);
-	if (!KNet.Kaillera(m_hWnd))
+	if (!KNet.Kaillera(m_hWnd, Nes ? Nes->rom->GetFullPathName() : NULL))
 		MessageBox(m_hWnd, "Could not load the Kaillera client for this build.", "VirtuaNES-K", MB_OK | MB_ICONERROR);
 	if (!m_bMenu) OnFullScreenGDI(FALSE);
 }
@@ -1643,19 +1645,33 @@ WNDMSG CMainFrame::OnKKailleraStart(WNDMSGPARAM)
 	return TRUE;
 }
 
-void CMainFrame::ShowKChatWindow(bool focus)
+bool CMainFrame::CanOpenKChatWindow()
 {
-	if (!KNet.Connected() || KNet.IsKaillera()) return;
+	if (KNet.Connected()) return !KNet.IsKaillera();
+	return !NetPlay.IsConnect() && Emu.IsRunning() && Nes &&
+	       (Nes->IsMoviePlay() || (Config.movie.bRecordChat && Nes->IsMovieRec()));
+}
+
+bool CMainFrame::PrepareKChatWindow()
+{
 	if (!m_ChatDlg.IsNative()) {
 		m_ChatDlg.Destroy();
-		if (!m_ChatDlg.Create(m_hWnd, true)) return;
+		if (!m_ChatDlg.Create(m_hWnd, true)) return false;
 	}
+	SetWindowText(m_ChatDlg.m_hWnd, KNet.Connected() ? "Netplay chat" : "Movie chat");
+	m_ChatDlg.SetWritable(CanComposeChat());
+	return true;
+}
+
+void CMainFrame::ShowKChatWindow(bool focus)
+{
+	if (!CanOpenKChatWindow() || !PrepareKChatWindow()) return;
 	if (focus && KAtomicSet(&KTyping, 0)) DirectDraw.SetMessageString(NULL);
 	if (focus && !m_bMenu) OnFullScreenGDI(TRUE);
 	ShowWindow(m_ChatDlg.m_hWnd, focus ? SW_SHOW : SW_SHOWNOACTIVATE);
 	if (focus) {
 		SetForegroundWindow(m_ChatDlg.m_hWnd);
-		SetFocus(GetDlgItem(m_ChatDlg.m_hWnd, IDC_NCT_EDIT));
+		if (CanComposeChat()) SetFocus(GetDlgItem(m_ChatDlg.m_hWnd, IDC_NCT_EDIT));
 	}
 }
 
@@ -1667,11 +1683,28 @@ WNDCMD CMainFrame::OnKChatWindow(WNDCMDPARAM)
 WNDMSG CMainFrame::OnKChatUpdate(WNDMSGPARAM)
 {
 	std::vector<std::string> lines;
-	KNet.TakeWindowChat(lines);
+	const bool reset = KNet.TakeWindowChat(lines);
+	if (wParam && !KNet.Connected() && m_ChatDlg.IsNative()) m_ChatDlg.Destroy();
+	if (!m_ChatDlg.IsNative() && !lines.empty() && !NetPlay.IsConnect() && CanOpenKChatWindow())
+		PrepareKChatWindow();
 	if (m_ChatDlg.IsNative()) {
-		if (!KNet.Connected() || KNet.IsKaillera()) m_ChatDlg.Destroy();
-		else for (size_t i = 0; i < lines.size(); ++i) m_ChatDlg.Append(lines[i].c_str());
+		if (reset) m_ChatDlg.Clear();
+		m_ChatDlg.SetWritable(CanOpenKChatWindow() && CanComposeChat());
+		for (size_t i = 0; i < lines.size(); ++i) m_ChatDlg.Append(lines[i].c_str());
 	}
+	return TRUE;
+}
+
+void CMainFrame::SendKChat(const char* text)
+{
+	if (!text || !*text || !CanComposeChat()) return;
+	if (KNet.Connected()) KNet.Chat(text);
+	else KNet.RecordChat(text);
+}
+
+WNDMSG CMainFrame::OnKChatSend(WNDMSGPARAM)
+{
+	if (CanOpenKChatWindow()) SendKChat(reinterpret_cast<const char*>(lParam));
 	return TRUE;
 }
 
@@ -1686,10 +1719,7 @@ WNDMSG CMainFrame::OnKChatChar(WNDMSGPARAM)
 	if (!KTyping) return FALSE;
 	const bool allowed = CanComposeChat();
 	if (!allowed || wParam == VK_ESCAPE || wParam == VK_RETURN) {
-		if (allowed && wParam == VK_RETURN && !typedChat.empty()) {
-			if (KNet.Connected()) KNet.Chat(typedChat.c_str());
-			else KNet.RecordChat(typedChat);
-		}
+		if (allowed && wParam == VK_RETURN) SendKChat(typedChat.c_str());
 		KAtomicSet(&KTyping, 0);
 		DirectDraw.SetMessageString(NULL);
 	} else {
@@ -3029,7 +3059,7 @@ void	CMainFrame::OnUpdateMenu( HMENU hMenu, UINT uID )
 			break;
 
 		case ID_K_CHAT_WINDOW:
-			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | ((KNet.Connected() && !KNet.IsKaillera()) ? MF_ENABLED : MF_GRAYED));
+			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | (CanOpenKChatWindow() ? MF_ENABLED : MF_GRAYED));
 			break;
 		case ID_K_KAILLERA:
 			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | ((NetPlay.IsNetPlay() && !NetPlay.IsConnect() && !KNet.KailleraOpen()) ? MF_ENABLED : MF_GRAYED));

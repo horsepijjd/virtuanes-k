@@ -313,7 +313,7 @@ void EndModernNetplay(NES* nes) {
 	pendingState.clear();
 	nes->SetNetDeterministic(FALSE);
 	KNet.Close();
-	PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
+	PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 1, 0);
 	autoMovieStopped = false;
 }
 }
@@ -356,7 +356,7 @@ static	CHAR	szMes[256];
 		if (!autoMovieStopped) g_nes->AutoMovie(KNet.IsKaillera() ? 2 : 1);
 		for (size_t i = 0; i < frame.chat.size(); ++i) {
 			g_nes->MovieChat(frame.chat[i].c_str());
-			if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetMessageString(frame.chat[i].c_str());
+			if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetChatString(frame.chat[i].c_str());
 			if (!KNet.IsKaillera()) KNet.QueueWindowChat(frame.chat[i]);
 		}
 		g_nes->Movie();
@@ -366,7 +366,8 @@ static	CHAR	szMes[256];
 		KNet.TakeChat(chat);
 		for (size_t i = 0; i < chat.size(); ++i) {
 			g_nes->MovieChat(chat[i].c_str());
-			if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetMessageString(chat[i].c_str());
+			if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetChatString(chat[i].c_str());
+			if (g_nes->IsMovieRec() && Config.movie.bRecordChat) KNet.QueueWindowChat(chat[i]);
 		}
 		if (KTyping) g_nes->pad->SetSyncData(0);
 		g_nes->Movie();
@@ -603,7 +604,7 @@ INT	nNetTimeoutCount = 0;
 					DirectSound.StreamResume();
 					if (KNet.IsKaillera()) DirectDraw.SetMessageString("Kaillera started.");
 					else {
-						sprintf(szStr, "Netplay start. Delay: %d fr.", KNet.PlayerDelay());
+						sprintf(szStr, "%s. Delay: %d fr.", KNet.Result().players == 2 ? "P2P" : "Built-in server", KNet.PlayerDelay());
 						DirectDraw.SetMessageString(szStr);
 					}
 					::SetEvent(g_hEventAccept);

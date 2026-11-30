@@ -270,7 +270,7 @@ bool Unhex(const std::string& line, size_t start, size_t end, std::string& text)
 
 bool Register(SOCKET socket, const KSetup& setup) {
     char fields[40];
-    sprintf(fields, "HOST2\t%u\t%d\t", setup.port, setup.players);
+    sprintf(fields, "HOST2\t%u\t%d\t", setup.port, KMaxPlayers);
     std::string nickname = Clean(setup.nick, 32);
     if (nickname.empty()) nickname = "Player";
     std::string message = fields + Hex(ConvertText(Clean(setup.title, 160), CP_ACP, CP_UTF8)) + "\t" +
@@ -301,7 +301,7 @@ KSetup::KSetup() : host(false), romTransfer(false), stateTransfer(false), separa
 
 KNetwork::KNetwork() : worker(NULL), sequence(0), self(0), cancel(0), result(0), waiting(0), active(0),
                        dropped(0), startRequested(0), separateDelay(0), inputDelay(-1), waitingSlot(-1),
-                       kailleraParent(NULL), kailleraNes(NULL) {
+                       windowChatReset(false), kailleraParent(NULL), kailleraNes(NULL) {
     for (int i = 0; i < 3; ++i) peers[i] = INVALID_SOCKET;
     for (int p = 0; p < 4; ++p) ping[p] = -1;
     memset(localInputs, 0, sizeof(localInputs));
@@ -329,7 +329,7 @@ void KNetwork::SetInputDelay(int delay) {
 }
 
 void KNetwork::StartHost() {
-    if (waiting == setup.players) KAtomicSet(&startRequested, 1);
+    if (waiting >= 2) KAtomicSet(&startRequested, 1);
 }
 
 int KNetwork::Poll() {
@@ -426,7 +426,7 @@ bool KNetwork::RunHost() {
             }
             heartbeat = GetTickCount();
         }
-        if (player == setup.players && startRequested) break;
+        if (player >= 2 && startRequested) break;
         if (player > 1 && GetTickCount() - lastPing >= 3000) {
             for (int p = 1; p < player; ++p) {
                 int millis = MeasurePing(peers[p - 1], &cancel, 1);
@@ -438,15 +438,16 @@ bool KNetwork::RunHost() {
         if (player > 1 && GetTickCount() - lastStatus >= 300) {
             for (int p = 1; p < player; ++p) {
                 int choice;
-                if (!UpdateWaitingPeer(p, SeparateDelay(), false, choice)) shutdown(peers[p - 1], SD_BOTH);
+                if (!UpdateWaitingPeer(p, player > 2 && SeparateDelay(), false, choice))
+                    shutdown(peers[p - 1], SD_BOTH);
             }
             lastStatus = GetTickCount();
         }
-        if (player == setup.players) {
+        if (player == KMaxPlayers) {
             Sleep(40);
             continue;
         }
-        if (!Wait(listener.value, false, GetTickCount(), 150, &cancel)) continue;
+        if (!Wait(listener.value, false, GetTickCount(), 150, &cancel) || startRequested) continue;
         Socket peer(accept(listener.value, NULL, NULL));
         if (peer.value == INVALID_SOCKET || !Configure(peer.value)) continue;
         KBytes hello;
@@ -463,7 +464,7 @@ bool KNetwork::RunHost() {
             continue;
         }
         int millis = MeasurePing(peer.value, &cancel, 3);
-        if (millis < 0) continue;
+        if (millis < 0 || startRequested) continue;
         needsRom[player - 1] = transfer;
         allowsState[player - 1] = (hello[4] & 2) != 0;
         names[player] = Clean(std::string(reinterpret_cast<char*>(&hello[37]), hello.size() - 37), 32);
@@ -475,13 +476,14 @@ bool KNetwork::RunHost() {
     directory.Reset();
     listener.Reset();
     if (cancel) return false;
+    setup.players = player;
 
     for (int p = 0; p < setup.players - 1; ++p) setup.stateTransfer = setup.stateTransfer && allowsState[p];
     int maxPing = 0;
     for (int slot = 0; slot < setup.players; ++slot) {
         if (ping[slot] > maxPing) maxPing = ping[slot];
     }
-    bool separate = SeparateDelay();
+    bool separate = player > 2 && SeparateDelay();
     int hostDelay = static_cast<int>(inputDelay);
     for (int pindex = 0; pindex < setup.players; ++pindex) {
         int manual = hostDelay;
@@ -645,10 +647,21 @@ void KNetwork::QueueWindowChat(const std::string& text) {
     PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
 }
 
-void KNetwork::TakeWindowChat(std::vector<std::string>& messages) {
+void KNetwork::ResetWindowChat() {
+    EnterCriticalSection(&chatLock);
+    windowChat.clear();
+    windowChatReset = true;
+    LeaveCriticalSection(&chatLock);
+    PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 0, 0);
+}
+
+bool KNetwork::TakeWindowChat(std::vector<std::string>& messages) {
     EnterCriticalSection(&chatLock);
     messages.swap(windowChat);
+    bool reset = windowChatReset;
+    windowChatReset = false;
     LeaveCriticalSection(&chatLock);
+    return reset;
 }
 
 bool KListGames(const char* directory, std::vector<std::string>& addresses,
@@ -668,7 +681,7 @@ bool KListGames(const char* directory, std::vector<std::string>& addresses,
         std::string address = line.substr(5, first - 5);
         addresses.push_back(address);
         host = Clean(ConvertText(host, CP_UTF8, CP_ACP), 32);
-        labels.push_back((host.empty() ? "" : host + " - ") + Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + " (" +
+        labels.push_back((host.empty() ? "" : host + " - ") + Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + " (up to " +
                          line.substr(first + 1, second - first - 1) + " players)  " + address);
     }
     return false;
@@ -694,6 +707,7 @@ void KNetwork::Close() {
     outgoing.clear();
     incoming.clear();
     windowChat.clear();
+    windowChatReset = false;
     LeaveCriticalSection(&chatLock);
     KAtomicSet(&cancel, 0);
     KAtomicSet(&dropped, 0);
@@ -728,7 +742,7 @@ bool KNetwork::Activate(NES* nes) {
     return true;
 }
 
-bool KNetwork::Kaillera(HWND parent) {
+bool KNetwork::Kaillera(HWND parent, const char* currentRom) {
     Close();
     const std::string path = CPathlib::MakePath(CApp::GetModulePath(), "kailleraclient.dll");
     api.library = LoadLibrary(path.c_str());
@@ -750,6 +764,10 @@ bool KNetwork::Kaillera(HWND parent) {
         ? CPathlib::CreatePath(CApp::GetModulePath(), Config.path.szRomPath)
         : std::string(CApp::GetModulePath());
     KScanRoms(folder, kailleraGames);
+    if (currentRom && *currentRom) {
+        std::string title = KKailleraTitle(currentRom);
+        if (!title.empty()) kailleraGames[title] = currentRom;
+    }
     char appName[] = VIRTUANES_CAPTION;
     std::vector<char> games;
     for (std::map<std::string, std::string>::const_iterator it = kailleraGames.begin(); it != kailleraGames.end(); ++it) {
@@ -777,7 +795,7 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
     std::map<std::string, std::string>::const_iterator entry = KNet.kailleraGames.find(game);
     if (entry == KNet.kailleraGames.end()) {
         api.end();
-        MessageBox(KNet.kailleraParent, "Open a matching ROM by adding it to the configured ROM folder and reopening Kaillera.",
+        MessageBox(KNet.kailleraParent, "Open a matching ROM and reopen Kaillera.",
                    "VirtuaNES-K", MB_OK | MB_ICONERROR);
         return 1;
     }

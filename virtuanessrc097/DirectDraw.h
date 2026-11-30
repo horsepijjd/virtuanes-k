@@ -176,6 +176,8 @@ public:
 
 	void	SetInfoString( LPCSTR str );
 	void	SetMessageString( LPCSTR str );
+	void SetChatString(LPCSTR text, bool prompt = false);
+	static void DrawAviChat(LPBYTE frame, LPCSTR text);
 
 	void	RealizePalette();
 
@@ -305,7 +307,10 @@ protected:
 	enum	{ INFOSTR_SIZE = 64 };
 
 	CHAR	m_szInfo[INFOSTR_SIZE+1];
-	CHAR	m_szMess[INFOSTR_SIZE+1];
+	CHAR	m_szMess[202];
+	CRITICAL_SECTION m_messageLock;
+	bool m_chatMessage, m_chatPrompt;
+	void SetOverlayMessage(LPCSTR text, bool chat, bool prompt);
 
 	// For DiskAccessLamp
 	BOOL	m_bDiskAccessLamp;
