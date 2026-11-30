@@ -1532,6 +1532,10 @@ void DrawChatPrompt() {
 
 bool LoadReceivedRom(NES* nes, const KSetup& setup, std::string& path) {
 	if (setup.rom.empty()) {
+		if (!setup.localRom.empty()) {
+			path = setup.localRom;
+			return KMatchRomPath(path.c_str(), setup.identity);
+		}
 		KSetup local;
 		return KReadRom(nes, local) && !memcmp(local.identity, setup.identity, sizeof(local.identity));
 	}
@@ -1574,7 +1578,11 @@ WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 			if (ok && !path.empty()) {
 				OnEmulationStart(path.c_str(), TRUE);
 				ok = Emu.IsRunning() && Nes && path == Nes->rom->GetFullPathName();
-				if (ok) Emu.Pause();
+				if (ok) {
+					Emu.Pause();
+					KSetup loaded;
+					ok = KReadRom(Nes, loaded) && !memcmp(loaded.identity, KNet.Result().identity, sizeof(loaded.identity));
+				}
 			}
 		}
 		if (ok) {

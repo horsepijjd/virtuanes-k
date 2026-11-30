@@ -23,7 +23,8 @@ const size_t romLimit = 8 * 1024 * 1024;
 const size_t stateLimit = 512 * 1024;
 const size_t saveLimit = 128 * 1024;
 const size_t chatLimit = 160;
-enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting };
+enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting, RomOffer, RomChoice };
+enum { AllowRom = 1, AllowState = 2, CanFindRom = 4 };
 const char version[] = "VNK3";
 const int kailleraBytes = 16;
 
@@ -268,15 +269,20 @@ bool Unhex(const std::string& line, size_t start, size_t end, std::string& text)
     return true;
 }
 
-bool Register(SOCKET socket, const KSetup& setup) {
+std::string DirectoryRequest(SOCKET socket, const std::string& message) {
+    std::string reply;
+    if (socket == INVALID_SOCKET || !SendLine(socket, message) || !ReadLine(socket, reply, GetTickCount())) return "";
+    return reply;
+}
+
+std::string Register(SOCKET socket, const KSetup& setup, bool roster) {
     char fields[40];
-    sprintf(fields, "HOST2\t%u\t%d\t", setup.port, KMaxPlayers);
+    sprintf(fields, "%s\t%u\t%d\t", roster ? "HOST3" : "HOST2", setup.port, setup.maxPlayers);
     std::string nickname = Clean(setup.nick, 32);
     if (nickname.empty()) nickname = "Player";
     std::string message = fields + Hex(ConvertText(Clean(setup.title, 160), CP_ACP, CP_UTF8)) + "\t" +
         Hex(ConvertText(nickname, CP_ACP, CP_UTF8));
-    std::string reply;
-    return SendLine(socket, message + "\n") && ReadLine(socket, reply, GetTickCount()) && reply == "OK";
+    return DirectoryRequest(socket, message + "\n");
 }
 
 std::string Clean(const std::string& text, size_t limit) {
@@ -293,7 +299,7 @@ KNetwork KNet;
 volatile LONG KTyping = 0;
 
 KSetup::KSetup() : host(false), romTransfer(false), stateTransfer(false), separateDelay(false),
-                   inputDelay(-1), players(2), port(10000) {
+                   inputDelay(-1), players(2), maxPlayers(KMaxPlayers), port(10000) {
     memset(identity, 0, sizeof(identity));
     memset(settings, 0, sizeof(settings));
     memset(delay, 0, sizeof(delay));
@@ -313,6 +319,7 @@ KNetwork::~KNetwork() { Close(); DeleteCriticalSection(&chatLock); }
 bool KNetwork::Begin(const KSetup& request) {
     Close();
     setup = request;
+    if (setup.maxPlayers < 2 || setup.maxPlayers > KMaxPlayers) setup.maxPlayers = KMaxPlayers;
     error = "";
     SetSeparateDelay(request.separateDelay);
     SetInputDelay(request.inputDelay);
@@ -383,9 +390,16 @@ bool KNetwork::RunHost() {
     }
 
     Socket directory;
+    bool publishRoster = true;
     if (!setup.directory.empty()) {
         directory.Reset(Dial(setup.directory, 7846, 1500, &cancel));
-        if (directory.value == INVALID_SOCKET || !Register(directory.value, setup)) {
+        std::string reply = Register(directory.value, setup, publishRoster);
+        if (reply == "ERR") {
+            publishRoster = false;
+            directory.Reset(Dial(setup.directory, 7846, 1500, &cancel));
+            reply = Register(directory.value, setup, publishRoster);
+        }
+        if (reply != "OK") {
             error = "Could not list the game. Check the directory address or clear List my game.";
             return false;
         }
@@ -398,6 +412,7 @@ bool KNetwork::RunHost() {
     bool needsRom[3] = { false, false, false };
     bool allowsState[3] = { false, false, false };
     int player = 1;
+    int publishedPlayers = player;
     while (!cancel) {
         for (int i = 0; i < player - 1; ++i) {
             char probe;
@@ -418,13 +433,16 @@ bool KNetwork::RunHost() {
             KAtomicSet(&startRequested, 0);
             --i;
         }
-        if (directory.value != INVALID_SOCKET && GetTickCount() - heartbeat >= 5000) {
-            std::string reply;
-            if (!SendLine(directory.value, "PING\n") || !ReadLine(directory.value, reply, GetTickCount()) || reply != "OK") {
+        if (directory.value != INVALID_SOCKET &&
+            (GetTickCount() - heartbeat >= 5000 || (publishRoster && publishedPlayers != player))) {
+            char command[24] = "PING\n";
+            if (publishRoster && publishedPlayers != player) sprintf(command, "COUNT\t%d\n", player);
+            if (DirectoryRequest(directory.value, command) != "OK") {
                 error = "The waiting-game directory connection was lost.";
                 return false;
             }
             heartbeat = GetTickCount();
+            publishedPlayers = player;
         }
         if (player >= 2 && startRequested) break;
         if (player > 1 && GetTickCount() - lastPing >= 3000) {
@@ -443,10 +461,6 @@ bool KNetwork::RunHost() {
             }
             lastStatus = GetTickCount();
         }
-        if (player == KMaxPlayers) {
-            Sleep(40);
-            continue;
-        }
         if (!Wait(listener.value, false, GetTickCount(), 150, &cancel) || startRequested) continue;
         Socket peer(accept(listener.value, NULL, NULL));
         if (peer.value == INVALID_SOCKET || !Configure(peer.value)) continue;
@@ -456,17 +470,30 @@ bool KNetwork::RunHost() {
             SendPacket(peer.value, Welcome, KBytes(1, 3), 1500, &cancel);
             continue;
         }
+        if (player >= setup.maxPlayers) {
+            SendPacket(peer.value, Welcome, KBytes(1, 4), 1500, &cancel);
+            continue;
+        }
+        if (!setup.state.empty() && !(hello[4] & AllowState)) {
+            SendPacket(peer.value, Welcome, KBytes(1, 2), 1500, &cancel);
+            continue;
+        }
         bool transfer = memcmp(&hello[5], setup.identity, 32) != 0;
-        bool refuseRom = transfer && (!setup.romTransfer || !(hello[4] & 1));
-        if (refuseRom || (!setup.state.empty() && !(hello[4] & 2))) {
-            KBytes denied(1, refuseRom ? 1 : 2);
-            SendPacket(peer.value, Welcome, denied, 1500, &cancel);
+        if (transfer && (hello[4] & CanFindRom)) {
+            KBytes offer(setup.identity, setup.identity + sizeof(setup.identity)), choice;
+            if (!SendPacket(peer.value, RomOffer, offer, setupTimeout, &cancel) ||
+                !ReceivePacket(peer.value, RomChoice, choice, 1, setupTimeout, &cancel) ||
+                choice.size() != 1 || choice[0] > 1) continue;
+            transfer = choice[0] == 0;
+        }
+        if (transfer && (!setup.romTransfer || !(hello[4] & AllowRom))) {
+            SendPacket(peer.value, Welcome, KBytes(1, 1), 1500, &cancel);
             continue;
         }
         int millis = MeasurePing(peer.value, &cancel, 3);
         if (millis < 0 || startRequested) continue;
         needsRom[player - 1] = transfer;
-        allowsState[player - 1] = (hello[4] & 2) != 0;
+        allowsState[player - 1] = (hello[4] & AllowState) != 0;
         names[player] = Clean(std::string(reinterpret_cast<char*>(&hello[37]), hello.size() - 37), 32);
         peers[player - 1] = peer.Take();
         KAtomicSet(&ping[player], millis);
@@ -519,11 +546,14 @@ bool KNetwork::RunHost() {
 }
 
 bool KNetwork::RunClient() {
+    std::vector<KRomEntry> library;
+    KScanRoms(library, &cancel);
+    if (cancel) return false;
     Socket host(Dial(setup.address, setup.port, setupTimeout, &cancel));
     if (host.value == INVALID_SOCKET) { error = "Could not connect to the game host."; return false; }
     KBytes hello;
     Append(hello, version, 4);
-    hello.push_back((setup.romTransfer ? 1 : 0) | (setup.stateTransfer ? 2 : 0));
+    hello.push_back((setup.romTransfer ? AllowRom : 0) | (setup.stateTransfer ? AllowState : 0) | CanFindRom);
     Append(hello, setup.identity, sizeof(setup.identity));
     std::string nick = Clean(setup.nick, 32);
     if (nick.empty()) nick = "Player";
@@ -531,9 +561,22 @@ bool KNetwork::RunClient() {
     KBytes welcome;
     if (!SendPacket(host.value, Hello, hello, setupTimeout, &cancel)) return false;
     BYTE kind;
+    KBytes offeredIdentity;
     do {
         if (!ReceivePacket(host.value, 0, welcome, 180, 30 * 60 * 1000, &cancel, &kind)) return false;
         if (kind == Probe && (welcome.size() != 1 || !SendPacket(host.value, Probe, welcome, setupTimeout, &cancel))) return false;
+        if (kind == RomOffer) {
+            if (!offeredIdentity.empty() || welcome.size() != sizeof(setup.identity)) return false;
+            offeredIdentity = welcome;
+            for (size_t i = 0; i < library.size() && !cancel; ++i) {
+                if (!memcmp(library[i].identity, &welcome[0], sizeof(setup.identity)) &&
+                    KMatchRomPath(library[i].path.c_str(), &welcome[0])) {
+                    setup.localRom = library[i].path;
+                    break;
+                }
+            }
+            if (!SendPacket(host.value, RomChoice, KBytes(1, setup.localRom.empty() ? 0 : 1), setupTimeout, &cancel)) return false;
+        }
         if (kind == Waiting) {
             if (welcome.size() != 19 || welcome[0] > 1 || welcome[1] > 1 || welcome[2] < 1 || welcome[2] > 3) return false;
             for (int i = 0; i < 4; ++i) KAtomicSet(&ping[i], static_cast<LONG>(Get32(&welcome[3 + i * 4])));
@@ -543,15 +586,17 @@ bool KNetwork::RunClient() {
             KBytes choice(1, static_cast<BYTE>(inputDelay));
             if (!SendPacket(host.value, Waiting, choice, setupTimeout, &cancel)) return false;
         }
-    } while (kind == Probe || kind == Waiting);
+    } while (kind == Probe || kind == Waiting || kind == RomOffer);
     if (kind != Welcome || welcome.empty()) return false;
     if (welcome[0]) {
-        if (welcome[0] == 1) error = "ROMs differ and both sides must allow ROM transfer.";
+        if (welcome[0] == 1) error = "No matching ROM. Open it or allow ROM transfer on both sides.";
         else if (welcome[0] == 2) error = "The host requires state transfer. Enable it to join.";
+        else if (welcome[0] == 4) error = "The host's waiting game is full.";
         else error = "Use the same VirtuaNES-K version as the host.";
         return false;
     }
     if (welcome.size() < 45 || welcome[2] < 2 || welcome[2] > 4 || !welcome[1] || welcome[1] >= welcome[2]) return false;
+    if (!offeredIdentity.empty() && memcmp(&welcome[4], &offeredIdentity[0], sizeof(setup.identity))) return false;
     self = welcome[1];
     setup.players = welcome[2];
     setup.stateTransfer = setup.stateTransfer && welcome[3] != 0;
@@ -569,7 +614,7 @@ bool KNetwork::RunClient() {
     }
     setup.rom.clear();
     if (position != welcome.size() ||
-        !ReceivePacket(host.value, RomImage, setup.rom, setup.romTransfer ? romLimit : 0, fileTimeout, &cancel) ||
+        !ReceivePacket(host.value, RomImage, setup.rom, setup.romTransfer && setup.localRom.empty() ? romLimit : 0, fileTimeout, &cancel) ||
         !ReceivePacket(host.value, Save, setup.save, saveLimit, fileTimeout, &cancel) ||
         !ReceivePacket(host.value, State, setup.state, setup.stateTransfer ? stateLimit : 0, fileTimeout, &cancel)) return false;
     peers[0] = host.Take();
@@ -667,23 +712,38 @@ bool KNetwork::TakeWindowChat(std::vector<std::string>& messages) {
 bool KListGames(const char* directory, std::vector<std::string>& addresses,
                 std::vector<std::string>& labels) {
     Socket socket(Dial(directory, 7846, 1500, NULL));
-    if (socket.value == INVALID_SOCKET || !SendLine(socket.value, "LIST2\n")) return false;
-    std::string line;
-    DWORD started = GetTickCount();
-    while (ReadLine(socket.value, line, started)) {
-        if (line == "END") return true;
-        size_t first = line.find('\t', 5), second = first == std::string::npos ? first : line.find('\t', first + 1);
-        if (line.compare(0, 5, "GAME\t") || second == std::string::npos || labels.size() == 100) return false;
-        size_t third = line.find('\t', second + 1);
-        std::string title, host;
-        if (third == std::string::npos || !Unhex(line, second + 1, third, title) ||
-            !Unhex(line, third + 1, line.size(), host)) return false;
-        std::string address = line.substr(5, first - 5);
-        addresses.push_back(address);
-        host = Clean(ConvertText(host, CP_UTF8, CP_ACP), 32);
-        labels.push_back((host.empty() ? "" : host + " - ") + Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + " (up to " +
-                         line.substr(first + 1, second - first - 1) + " players)  " + address);
+    std::string line = DirectoryRequest(socket.value, "LIST3\n");
+    const bool roster = line != "ERR";
+    if (!roster) {
+        socket.Reset(Dial(directory, 7846, 1500, NULL));
+        line = DirectoryRequest(socket.value, "LIST2\n");
     }
+    DWORD started = GetTickCount();
+    do {
+        if (line == "END") return true;
+        if (labels.size() == 100) return false;
+        std::vector<std::string> fields;
+        size_t start = 0, end;
+        do {
+            end = line.find('\t', start);
+            fields.push_back(line.substr(start, end == std::string::npos ? end : end - start));
+            start = end + 1;
+        } while (end != std::string::npos);
+        const size_t capacity = roster ? 3 : 2;
+        if (fields.size() != capacity + 3 || fields[0] != "GAME" || fields[1].empty()) return false;
+        const std::string& maxPlayers = fields[capacity];
+        const std::string currentPlayers = roster ? fields[2] : "?";
+        if (maxPlayers.size() != 1 || maxPlayers[0] < '2' || maxPlayers[0] > '4' ||
+            (currentPlayers != "?" && (currentPlayers.size() != 1 || currentPlayers[0] < '1' || currentPlayers[0] > maxPlayers[0]))) return false;
+        const std::string& encodedTitle = fields[capacity + 1];
+        const std::string& encodedHost = fields[capacity + 2];
+        std::string title, host;
+        if (!Unhex(encodedTitle, 0, encodedTitle.size(), title) || !Unhex(encodedHost, 0, encodedHost.size(), host)) return false;
+        addresses.push_back(fields[1]);
+        host = Clean(ConvertText(host, CP_UTF8, CP_ACP), 32);
+        labels.push_back((host.empty() ? "" : host + " - ") + Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + " (" +
+                         currentPlayers + "/" + maxPlayers + " players)  " + fields[1]);
+    } while (ReadLine(socket.value, line, started));
     return false;
 }
 
@@ -760,13 +820,16 @@ bool KNetwork::Kaillera(HWND parent, const char* currentRom) {
         return false;
     }
     kailleraParent = parent;
-    const std::string folder = Config.path.bRomPath
-        ? CPathlib::CreatePath(CApp::GetModulePath(), Config.path.szRomPath)
-        : std::string(CApp::GetModulePath());
-    KScanRoms(folder, kailleraGames);
+    std::vector<KRomEntry> library;
+    KScanRoms(library);
+    std::string currentTitle;
+    for (size_t i = 0; i < library.size(); ++i) {
+        kailleraGames.insert(std::make_pair(library[i].title, library[i].path));
+        if (currentRom && !lstrcmpi(library[i].path.c_str(), currentRom)) currentTitle = library[i].title;
+    }
     if (currentRom && *currentRom) {
-        std::string title = KKailleraTitle(currentRom);
-        if (!title.empty()) kailleraGames[title] = currentRom;
+        if (currentTitle.empty()) currentTitle = KKailleraTitle(currentRom);
+        if (!currentTitle.empty()) kailleraGames[currentTitle] = currentRom;
     }
     char appName[] = VIRTUANES_CAPTION;
     std::vector<char> games;

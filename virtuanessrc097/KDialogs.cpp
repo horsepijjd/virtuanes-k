@@ -27,6 +27,11 @@ int ChosenDelay(HWND window) {
     return selection > 0 ? selection - 1 : -1;
 }
 
+int MaxPlayers(HWND window) {
+    const int choice = static_cast<int>(SendDlgItemMessage(window, IDC_K_MAX_PLAYERS, CB_GETCURSEL, 0, 0));
+    return choice >= 0 ? choice + 2 : KMaxPlayers;
+}
+
 std::string Text(HWND window, int id) {
     char text[256];
     GetDlgItemText(window, id, text, sizeof(text));
@@ -41,6 +46,7 @@ void Controls(HWND window, const Dialog& dialog) {
     Enable(window, IDC_K_HOST, idle);
     Enable(window, IDC_K_JOIN, idle);
     Enable(window, IDC_K_PORT, idle && host);
+    Enable(window, IDC_K_MAX_PLAYERS, idle && host);
     Enable(window, IDC_K_ADDRESS, idle && !host);
     Enable(window, IDC_K_NICK, idle);
     Enable(window, IDC_K_ROM, idle);
@@ -51,10 +57,11 @@ void Controls(HWND window, const Dialog& dialog) {
     Enable(window, IDC_K_DIRECTORY, idle);
     Enable(window, IDC_K_BROWSE, idle);
     Enable(window, IDC_K_GAMES, idle);
-    bool separate = host ? (idle || players > 2) && !Config.netplay.bKSameDelay : KNet.SeparateDelay();
+    bool canSeparate = MaxPlayers(window) > 2 && (idle || players > 2);
+    bool separate = host ? canSeparate && !Config.netplay.bKSameDelay : KNet.SeparateDelay();
     bool guestMayChoose = idle || (KNet.WaitingSlot() > 0 && separate && !KNet.Starting());
     if (host || (!idle && KNet.WaitingSlot() > 0)) Check(window, IDC_K_SAME_DELAY, !separate);
-    Enable(window, IDC_K_SAME_DELAY, host && (idle || players > 2) && !starting);
+    Enable(window, IDC_K_SAME_DELAY, host && canSeparate && !starting);
     Enable(window, IDC_K_DELAY1, host ? !starting : guestMayChoose);
     SetDlgItemText(window, IDC_K_DELAY_LABEL, host && !separate ? "Shared delay" : "Your delay");
     Enable(window, IDOK, idle || (dialog.host && !starting && players >= 2));
@@ -63,6 +70,7 @@ void Controls(HWND window, const Dialog& dialog) {
 void Start(HWND window, Dialog& dialog) {
     KSetup setup;
     setup.host = Checked(window, IDC_K_HOST);
+    setup.maxPlayers = MaxPlayers(window);
     setup.separateDelay = setup.host && !Config.netplay.bKSameDelay;
     setup.inputDelay = ChosenDelay(window);
     setup.romTransfer = Checked(window, IDC_K_ROM);
@@ -71,6 +79,7 @@ void Start(HWND window, Dialog& dialog) {
     Config.netplay.bKState = setup.stateTransfer;
     if (setup.host) {
         Config.netplay.nKHostDelay = setup.inputDelay;
+        Config.netplay.nKMaxPlayers = setup.maxPlayers;
     } else Config.netplay.nKGuestDelay = setup.inputDelay;
     GetDlgItemText(window, IDC_K_DIRECTORY, Config.netplay.szKDirectory, sizeof(Config.netplay.szKDirectory));
 
@@ -97,9 +106,8 @@ void Start(HWND window, Dialog& dialog) {
         return;
     }
     const bool loaded = KReadRom(dialog.nes, setup);
-    if (!loaded && (setup.host || !setup.romTransfer)) {
-        SetDlgItemText(window, IDC_K_STATUS, setup.host ? "Open a matching ROM before hosting." :
-                       "Open a matching ROM, or allow ROM transfer when joining.");
+    if (!loaded && setup.host) {
+        SetDlgItemText(window, IDC_K_STATUS, "Open a matching ROM before hosting.");
         return;
     }
     if (setup.host) {
@@ -143,6 +151,13 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
         Check(window, IDC_K_ROM, Config.netplay.bKRom);
         Check(window, IDC_K_STATE, Config.netplay.bKState);
         Check(window, IDC_K_SAME_DELAY, Config.netplay.bKSameDelay);
+        for (int player = 2; player <= KMaxPlayers; ++player) {
+            char text[2] = { static_cast<char>('0' + player), 0 };
+            SendDlgItemMessage(window, IDC_K_MAX_PLAYERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
+        }
+        const int maxPlayers = Config.netplay.nKMaxPlayers;
+        SendDlgItemMessage(window, IDC_K_MAX_PLAYERS, CB_SETCURSEL,
+            maxPlayers >= 2 && maxPlayers <= KMaxPlayers ? maxPlayers - 2 : KMaxPlayers - 2, 0);
         SendDlgItemMessage(window, IDC_K_DELAY1, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Auto"));
         for (int n = 0; n <= KMaxDelay; ++n) {
             char text[24];
@@ -248,6 +263,7 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
             Controls(window, *dialog);
             return TRUE;
         case IDC_K_STATE:
+        case IDC_K_MAX_PLAYERS:
             Controls(window, *dialog);
             return TRUE;
     }

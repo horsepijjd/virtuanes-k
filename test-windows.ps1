@@ -149,6 +149,11 @@ public static class VirtuaTest {
         SendMessage(GetDlgItem(dialog, 8114), 0x189, IntPtr.Zero, label);
         return label.ToString();
     }
+    public static void ChooseFirstGame(IntPtr dialog) {
+        IntPtr list = GetDlgItem(dialog, 8114);
+        SendMessage(list, 0x186, IntPtr.Zero, IntPtr.Zero);
+        SendMessage(dialog, 0x111, (IntPtr)(0x10000 | 8114), list);
+    }
     public static string Read(IntPtr dialog, int field) {
         var text = new StringBuilder(256);
         SendMessage(GetDlgItem(dialog, field), 0x0d, (IntPtr)256, text);
@@ -392,7 +397,7 @@ function Stop-Player($Process) {
     }
 }
 
-function Read-Listing($Port, $Command = 'LIST2') {
+function Read-Listing($Port, $Command = 'LIST3') {
     $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $Port)
     try {
         $stream = $client.GetStream()
@@ -402,6 +407,12 @@ function Read-Listing($Port, $Command = 'LIST2') {
         $reader = [IO.StreamReader]::new($stream)
         $reader.ReadToEnd()
     } finally { $client.Dispose() }
+}
+
+function Wait-Roster($Port, $Current, $Maximum) {
+    [void](Wait-For "$Current/$Maximum players in the waiting-game directory" {
+        (Read-Listing $directoryPort).Contains("127.0.0.1:$Port`t$Current`t$Maximum`t")
+    })
 }
 
 function Find-File($Folder, $Filter) {
@@ -669,6 +680,48 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
     }
 }
 
+function Read-KailleraCatalog($Case, $Fixture, $Phase) {
+    $path = "$Case/kaillera-fixture-games.txt"
+    if (Test-Path -LiteralPath $path) { Move-Item -LiteralPath $path -Destination "$Case/catalog-before-$Phase.txt" }
+    $player = Start-Player $Case $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture
+    try {
+        $window = Find-Window $player 'VirtuaNES-K'
+        Enter-Kaillera $player $window
+        [void](Wait-For 'the Kaillera ROM catalog' { Test-Path -LiteralPath $path })
+    } finally { Stop-Player $player }
+    Get-Content -LiteralPath $path
+}
+
+function Test-RomCache($Fixture) {
+    $case = (New-Item -ItemType Directory -Path "$work/rom-cache").FullName
+    $folder = (New-Item -ItemType Directory -Path "$case/roms/nested" -Force).FullName
+    $rom = New-Fixture $folder
+    foreach ($name in 'Kept','Changed','Removed') { Copy-Item -LiteralPath $rom -Destination "$folder/$name.nes" }
+    New-Item -ItemType File -Path "$case/kaillera-fixture-list-only.txt" | Out-Null
+    $first = @(Read-KailleraCatalog $case $Fixture 'first')
+    if ($first.Count -ne 4 -or !(Test-Path -LiteralPath "$case/rom-list.cache")) { throw 'The initial ROM cache is incomplete' }
+    $kept = $first | Where-Object { $_ -like 'Kept.nes *' }
+    $oldTitle = $first | Where-Object { $_ -like 'Changed.nes *' }
+    $bytes = [IO.File]::ReadAllBytes("$folder/Changed.nes")
+    $bytes[100] = 43
+    [IO.File]::WriteAllBytes("$folder/Changed.nes", $bytes)
+    Copy-Item -LiteralPath $rom -Destination "$folder/Added.nes"
+    Move-Item -LiteralPath "$folder/Removed.nes" -Destination "$case/Removed.nes"
+    $held = [IO.File]::Open("$folder/Kept.nes", 'Open', 'ReadWrite', 'None')
+    try {
+        $next = @(Read-KailleraCatalog $case $Fixture 'updated')
+        $newTitle = $next | Where-Object { $_ -like 'Changed.nes *' }
+        if ($next.Count -ne 4 -or $next -notcontains $kept -or !$newTitle -or $newTitle -eq $oldTitle -or
+            $next -like 'Removed.nes *' -or !($next -like 'Added.nes *')) { throw 'The ROM cache did not reuse, rescan, add, and remove the expected entries' }
+        $time = (Get-Item -LiteralPath "$case/rom-list.cache").LastWriteTimeUtc
+        $again = @(Read-KailleraCatalog $case $Fixture 'unchanged')
+        if (($again -join "`n") -ne ($next -join "`n") -or (Get-Item -LiteralPath "$case/rom-list.cache").LastWriteTimeUtc -ne $time) {
+            throw 'An unchanged ROM scan rebuilt the cache'
+        }
+    } finally { $held.Dispose() }
+    Write-Output 'PASS persistent ROM cache reuses locked unchanged metadata, rescans changes, adds new ROMs, and removes missing ROMs'
+}
+
 $directoryPort = Free-Port
 $httpPort = Free-Port
 $httpBase = "http://127.0.0.1:$httpPort"
@@ -693,6 +746,8 @@ try {
         $players = @()
         $windows = @()
         $dialogs = @()
+        $capacity = $count
+        $localLookup = $count -eq 3
         $port = Free-Port
         $hostDir = (New-Item -ItemType Directory -Path "$case/1").FullName
         $romFolder = (New-Item -ItemType Directory -Path "$case/opened-roms").FullName
@@ -712,37 +767,51 @@ try {
             $hostDialog = $dialogs[0]
             [VirtuaTest]::SetText($hostDialog, 8105, [string]$port)
             [VirtuaTest]::SetText($hostDialog, 8107, 'Host')
+            [VirtuaTest]::ChooseCombo($hostDialog, 8104, ($capacity - 2))
+            [VirtuaTest]::SetCheck($hostDialog, 8108, !$localLookup)
             [VirtuaTest]::SetCheck($hostDialog, 8111, $true)
             [VirtuaTest]::SetCheck($hostDialog, 8110, $true)
             [VirtuaTest]::Command($hostDialog, 1)
-            [void](Wait-For 'the optional directory listing' { (Read-Listing $directoryPort) -match "127.0.0.1:$port" })
+            Wait-Roster $port 1 $capacity
             if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($hostDialog, 1))) { throw 'The host can start before a player joins' }
             [VirtuaTest]::Capture(@($hostDialog), "$case/01-host-waiting.png")
             $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
             $entries = $json | ConvertFrom-Json
             $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
-            if ($listing.nickname -ne 'Host' -or $listing.players -ne 4 -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, capacity, and game' }
+            if ($listing.nickname -ne 'Host' -or $listing.current_players -ne 1 -or $listing.max_players -ne $capacity -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, roster, and game' }
             $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
-            if ($html -notmatch 'NES Game Directory' -or $html -notmatch '<td>Host</td>') { throw 'The web listing did not show the configured title and host' }
-            if ($count -eq 2 -and $BrowserExe) {
-                $webEvidence = @{ Folder = $case; Html = $html; Json = $json }
-            }
+            if ($html -notmatch 'NES Game Directory' -or $html -notmatch "<td>1/$capacity</td>") { throw 'The web listing did not show the configured title and roster' }
 
             for ($i = 1; $i -lt $count; $i++) {
                 $playerDir = "$case/$($i + 1)"
-                $players += Start-Player $playerDir $GuestBuild '' $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1)) ([int]($count -lt 3))
-                $windows += Find-Window $players[$i] 'VirtuaNES-K'
+                $loadedRom = ''
+                if ($localLookup) {
+                    $library = (New-Item -ItemType Directory -Path "$playerDir/roms/nested" -Force).FullName
+                    Copy-Item -LiteralPath $rom -Destination "$library/MatchingLocal.nes"
+                    if ($i -eq 1) {
+                        $outside = (New-Item -ItemType Directory -Path "$playerDir/another-game").FullName
+                        $loadedRom = Join-Path $outside 'WrongGame.nes'
+                        $bytes = [IO.File]::ReadAllBytes($rom)
+                        $bytes[100] = 42
+                        [IO.File]::WriteAllBytes($loadedRom, $bytes)
+                    }
+                }
+                $players += Start-Player $playerDir $GuestBuild $loadedRom $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1)) ([int]($count -lt 3))
+                $windows += Find-Window $players[$i] $(if ($loadedRom) {'VirtuaNES-K 0.97.1 - WrongGame'} else {'VirtuaNES-K'})
                 [VirtuaTest]::Place($windows[$i], (40 + ($i % 2) * 430), (40 + [Math]::Floor($i / 2) * 325))
                 [VirtuaTest]::Command($windows[$i], 0x80d0)
                 $dialogs += Find-Window $players[$i] 'VirtuaNES-K Netplay'
                 $join = $dialogs[$i]
                 [VirtuaTest]::SetText($join, 8107, "Guest$i")
                 [VirtuaTest]::SetText($join, 8106, "127.0.0.1:$port")
+                [VirtuaTest]::SetCheck($join, 8108, !$localLookup)
                 if ($i -eq 1) {
                     [VirtuaTest]::Command($join, 8113)
                     [void](Wait-For 'the directory row in the emulator' { [VirtuaTest]::Read($join, 8115) -match 'Select a game' })
-                    if ([VirtuaTest]::FirstGame($join) -notmatch '^Host - NetplayFixture') { throw 'The emulator listing did not show the host nickname' }
+                    $row = [VirtuaTest]::FirstGame($join)
+                    if ($row -notmatch '^Host - NetplayFixture' -or !$row.Contains("1/$capacity players")) { throw 'The emulator listing did not show the host nickname and roster' }
                     [VirtuaTest]::Capture(@($join), "$case/02-directory-list.png")
+                    [VirtuaTest]::ChooseFirstGame($join)
                 }
                 if ($count -eq 2) {
                     [VirtuaTest]::SetCheck($join, 8108, $false)
@@ -758,8 +827,38 @@ try {
                 }
                 [VirtuaTest]::Command($join, 1)
                 [void](Wait-For "admission of player $($i + 1)" { [VirtuaTest]::Read($hostDialog, 8115) -eq "$($i + 1) players connected." })
+                Wait-Roster $port ($i + 1) $capacity
                 if (![VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($hostDialog, 1))) { throw 'Start game must be available as soon as two players are connected' }
                 if ($i -eq 1 -and $count -gt 2) { [VirtuaTest]::Capture(@($hostDialog), "$case/02c-two-connected-with-open-slots.png") }
+            }
+
+            if ($count -eq 2) {
+                $extra = Start-Player "$case/overflow" $GuestBuild '' $directoryPort $port
+                try {
+                    $extraWindow = Find-Window $extra 'VirtuaNES-K'
+                    [VirtuaTest]::Command($extraWindow, 0x80d0)
+                    $extraJoin = Find-Window $extra 'VirtuaNES-K Netplay'
+                    [VirtuaTest]::Command($extraJoin, 8113)
+                    [void](Wait-For 'a full waiting-game row' { [VirtuaTest]::FirstGame($extraJoin).Contains('2/2 players') })
+                    [VirtuaTest]::ChooseFirstGame($extraJoin)
+                    [VirtuaTest]::Command($extraJoin, 1)
+                    [void](Wait-For 'a full game to reject an extra guest' { [VirtuaTest]::Read($extraJoin, 8115) -match 'waiting game is full' })
+                    [VirtuaTest]::Capture(@($extraJoin), "$case/02d-full-waiting-game.png")
+                } finally { Stop-Player $extra }
+                [VirtuaTest]::Command($dialogs[1], 2)
+                Wait-Roster $port 1 $capacity
+                [VirtuaTest]::Command($windows[1], 0x80d0)
+                $dialogs[1] = Find-Window $players[1] 'VirtuaNES-K Netplay'
+                [VirtuaTest]::SetText($dialogs[1], 8106, "127.0.0.1:$port")
+                [VirtuaTest]::Command($dialogs[1], 1)
+                Wait-Roster $port 2 $capacity
+                $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
+                $entries = $json | ConvertFrom-Json
+                $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
+                $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
+                if ($listing.current_players -ne 2 -or $listing.max_players -ne 2 -or $html -notmatch '<td>2/2</td>') { throw 'Web and JSON did not show the updated roster' }
+                if ($BrowserExe) { $webEvidence = @{ Folder = $case; Html = $html; Json = $json } }
+                Write-Output 'PASS waiting roster updates 1/2 to 2/2 and back, a full game rejects extras, and both web interfaces show current/max'
             }
 
             [void](Wait-For 'all players and their pings in the host dialog' { [VirtuaTest]::Read($hostDialog, 8115) -eq "$count players connected." })
@@ -787,6 +886,14 @@ try {
 
             for ($i = 1; $i -lt $count; $i++) {
                 [void](Wait-For "ROM and movie for guest $i" { (Find-File "$case/$($i + 1)" '*.nes') -and (Find-File "$case/$($i + 1)" '*.vmv') })
+                if ($localLookup) {
+                    $windows[$i] = Find-Window $players[$i] 'VirtuaNES-K 0.97.1 - MatchingLocal'
+                    if (Test-Path -LiteralPath "$case/$($i + 1)/received") { throw 'A local match used ROM transfer' }
+                }
+            }
+            if ($localLookup) {
+                [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/02f-local-library-rom-loaded.png")
+                Write-Output 'PASS list and direct-address joins use matching renamed ROMs in the library with transfer disabled on both sides'
             }
             if ((Read-Listing $directoryPort) -ne "END`n") { throw 'Started game remained listed' }
             [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/02d-game-input-delay.png")
@@ -887,6 +994,8 @@ try {
     }
     if ($KailleraFixture) {
         $dll = (Resolve-Path -LiteralPath $KailleraFixture).Path
+        try { Test-RomCache $dll }
+        catch { $failures += "ROM cache - $_"; Write-Warning $failures[-1] }
         foreach ($count in 1..4) {
             try { Test-Kaillera $dll -SessionPlayers $count }
             catch { $failures += "Kaillera ($count players) - $_"; Write-Warning $failures[-1] }

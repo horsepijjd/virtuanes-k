@@ -13,3 +13,4 @@
 *.sav
 *.st?
 desktop.ini
+/rom-list.cache

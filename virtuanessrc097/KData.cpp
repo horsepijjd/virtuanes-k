@@ -66,13 +66,18 @@ bool OriginalImage(const char* path, KBytes& image, size_t& offset, size_t& size
     return length <= romSizeLimit && Image(image, offset, size);
 }
 
-std::string FindName(const BYTE hash[32]) {
+const BYTE* RomDatabase(DWORD& length) {
     HINSTANCE instance = CApp::GetInstance();
     HRSRC entry = FindResource(instance, MAKEINTRESOURCE(IDR_K_ROM_NAMES), RT_RCDATA);
-    if (!entry) return "";
+    length = entry ? SizeofResource(instance, entry) : 0;
+    if (!length) return NULL;
     HGLOBAL resource = LoadResource(instance, entry);
-    const BYTE* data = static_cast<const BYTE*>(LockResource(resource));
-    DWORD length = SizeofResource(instance, entry), count;
+    return resource ? static_cast<const BYTE*>(LockResource(resource)) : NULL;
+}
+
+std::string FindName(const BYTE hash[32]) {
+    DWORD length, count;
+    const BYTE* data = RomDatabase(length);
     if (!data || length < 4) return "";
     memcpy(&count, data, 4);
     if (count > (length - 4) / 36) return "";
@@ -102,6 +107,79 @@ std::string GameName(const char* path, const BYTE* rom, DWORD size) {
     char suffix[16];
     sprintf(suffix, " [%08lX]", CRC::CrcRev(size, const_cast<BYTE*>(rom)));
     return CPathlib::SplitFnameExt(path) + suffix;
+}
+
+std::string KailleraName(const char* path, const BYTE* rom, DWORD size) {
+    std::string title = GameName(path, rom, size);
+    // Preserve the CRC suffix when Kaillera's title limit trims a long filename.
+    return title.size() > 120 ? title.substr(0, 109) + title.substr(title.size() - 11) : title;
+}
+
+struct RomStamp {
+    DWORD sizeHigh, sizeLow;
+    FILETIME written, created;
+
+    bool Same(const RomStamp& other) const {
+        return sizeHigh == other.sizeHigh && sizeLow == other.sizeLow &&
+            !CompareFileTime(&written, &other.written) && !CompareFileTime(&created, &other.created);
+    }
+};
+
+struct CachedRom {
+    RomStamp stamp;
+    KRomEntry game;
+};
+
+typedef std::map<std::string, CachedRom> RomCache;
+const char romCacheTag[] = "VNKROM1";
+const size_t maximumCacheEntries = 32768;
+
+std::string RomFolder() {
+    return Config.path.bRomPath ? CPathlib::CreatePath(CApp::GetModulePath(), Config.path.szRomPath)
+                               : std::string(CApp::GetModulePath());
+}
+
+void ReadRomCache(const std::string& path, DWORD revision, RomCache& cached) {
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) return;
+    char signature[sizeof(romCacheTag)];
+    DWORD savedRevision;
+    if (fread(signature, sizeof(signature), 1, file) == 1 && !memcmp(signature, romCacheTag, sizeof(signature)) &&
+        fread(&savedRevision, sizeof(savedRevision), 1, file) == 1 && savedRevision == revision) {
+        for (size_t i = 0; i < maximumCacheEntries; ++i) {
+            WORD lengths[2];
+            CachedRom entry;
+            char name[MAX_PATH], title[121];
+            if (fread(lengths, sizeof(lengths), 1, file) != 1 || !lengths[0] || lengths[0] >= sizeof(name) ||
+                !lengths[1] || lengths[1] >= sizeof(title) || fread(&entry.stamp, sizeof(entry.stamp), 1, file) != 1 ||
+                fread(entry.game.identity, sizeof(entry.game.identity), 1, file) != 1 ||
+                fread(name, lengths[0], 1, file) != 1 || fread(title, lengths[1], 1, file) != 1) break;
+            if (memchr(name, 0, lengths[0]) || memchr(title, 0, lengths[1])) continue;
+            entry.game.path.assign(name, lengths[0]);
+            entry.game.title.assign(title, lengths[1]);
+            cached[entry.game.path] = entry;
+        }
+    }
+    fclose(file);
+}
+
+void WriteRomCache(const std::string& path, DWORD revision, const RomCache& current) {
+    char temporary[MAX_PATH];
+    if (!GetTempFileName(CApp::GetModulePath(), "rom", 0, temporary)) return;
+    FILE* file = fopen(temporary, "wb");
+    bool ok = file != NULL;
+    if (file) {
+        ok = fwrite(romCacheTag, sizeof(romCacheTag), 1, file) == 1 && fwrite(&revision, sizeof(revision), 1, file) == 1;
+        for (RomCache::const_iterator it = current.begin(); ok && it != current.end(); ++it) {
+            const CachedRom& entry = it->second;
+            WORD lengths[] = { static_cast<WORD>(entry.game.path.size()), static_cast<WORD>(entry.game.title.size()) };
+            ok = fwrite(lengths, sizeof(lengths), 1, file) == 1 && fwrite(&entry.stamp, sizeof(entry.stamp), 1, file) == 1 &&
+                fwrite(entry.game.identity, sizeof(entry.game.identity), 1, file) == 1 &&
+                fwrite(entry.game.path.data(), lengths[0], 1, file) == 1 && fwrite(entry.game.title.data(), lengths[1], 1, file) == 1;
+        }
+        ok = fclose(file) == 0 && ok;
+    }
+    if (!ok || !MoveFileEx(temporary, path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) DeleteFile(temporary);
 }
 
 bool ValidState(NES* nes, const KBytes& data) {
@@ -201,30 +279,73 @@ std::string KKailleraTitle(const char* path) {
     KBytes image;
     size_t offset, size;
     if (!OriginalImage(path, image, offset, size)) return "";
-    std::string title = GameName(path, &image[offset], static_cast<DWORD>(size));
-    // Preserve the CRC suffix when Kaillera's title limit trims a long filename.
-    return title.size() > 120 ? title.substr(0, 109) + title.substr(title.size() - 11) : title;
+    return KailleraName(path, &image[offset], static_cast<DWORD>(size));
 }
 
-void KScanRoms(const std::string& directory, std::map<std::string, std::string>& names) {
-    WIN32_FIND_DATA item;
-    std::string prefix = directory;
-    if (!prefix.empty() && prefix[prefix.size() - 1] != '\\') prefix += '\\';
-    HANDLE search = FindFirstFile((prefix + "*").c_str(), &item);
-    if (search == INVALID_HANDLE_VALUE) return;
-    do {
-        if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        std::string path = prefix + item.cFileName;
-        if (path.size() >= MAX_PATH) continue;
-        std::string ext = CPathlib::SplitExt(item.cFileName);
-        if (lstrcmpi(ext.c_str(), ".nes") && lstrcmpi(ext.c_str(), ".zip") &&
-            lstrcmpi(ext.c_str(), ".lzh") && lstrcmpi(ext.c_str(), ".rar") && lstrcmpi(ext.c_str(), ".cab")) continue;
-        std::string title = KKailleraTitle(path.c_str());
-        if (title.empty()) continue;
-        std::map<std::string, std::string>::iterator match = names.find(title);
-        if (match == names.end() || lstrcmpi(path.c_str(), match->second.c_str()) < 0) names[title] = path;
-    } while (FindNextFile(search, &item));
-    FindClose(search);
+bool KMatchRomPath(const char* path, const BYTE identity[32]) {
+    KBytes image;
+    size_t offset, size;
+    if (!OriginalImage(path, image, offset, size)) return false;
+    image.resize(offset + size);
+    return KCheckRom(image, identity);
+}
+
+void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
+    games.clear();
+    DWORD databaseSize;
+    const BYTE* database = RomDatabase(databaseSize);
+    const DWORD revision = database ? CRC::CrcRev(databaseSize, const_cast<BYTE*>(database)) : 0;
+    const std::string cachePath = CPathlib::MakePath(CApp::GetModulePath(), "rom-list.cache");
+    RomCache cached, current;
+    ReadRomCache(cachePath, revision, cached);
+    bool changed = false;
+    std::vector<std::string> folders(1, RomFolder());
+    while (!folders.empty() && !(cancel && *cancel) && current.size() < maximumCacheEntries) {
+        std::string prefix = folders.back();
+        folders.pop_back();
+        if (prefix.empty()) continue;
+        if (prefix[prefix.size() - 1] != '\\') prefix += '\\';
+        WIN32_FIND_DATA item;
+        HANDLE search = FindFirstFile((prefix + "*").c_str(), &item);
+        if (search == INVALID_HANDLE_VALUE) continue;
+        do {
+            std::string path = prefix + item.cFileName;
+            if (path.size() >= MAX_PATH) continue;
+            if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (!(item.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && strcmp(item.cFileName, ".") &&
+                    strcmp(item.cFileName, "..")) folders.push_back(path);
+                continue;
+            }
+            std::string ext = CPathlib::SplitExt(item.cFileName);
+            if (lstrcmpi(ext.c_str(), ".nes") && lstrcmpi(ext.c_str(), ".zip") && lstrcmpi(ext.c_str(), ".lzh") &&
+                lstrcmpi(ext.c_str(), ".rar") && lstrcmpi(ext.c_str(), ".cab")) continue;
+            RomStamp stamp;
+            stamp.sizeHigh = item.nFileSizeHigh;
+            stamp.sizeLow = item.nFileSizeLow;
+            stamp.written = item.ftLastWriteTime;
+            stamp.created = item.ftCreationTime;
+            RomCache::const_iterator previous = cached.find(path);
+            if (previous != cached.end() && stamp.Same(previous->second.stamp)) {
+                current.insert(*previous);
+                continue;
+            }
+            CachedRom entry;
+            KBytes image;
+            size_t offset, size;
+            if (!OriginalImage(path.c_str(), image, offset, size) ||
+                !Hash(&image[0], static_cast<DWORD>(offset + size), entry.game.identity)) continue;
+            entry.stamp = stamp;
+            entry.game.path = path;
+            entry.game.title = KailleraName(path.c_str(), &image[offset], static_cast<DWORD>(size));
+            current[path] = entry;
+            changed = true;
+        } while (!(cancel && *cancel) && current.size() < maximumCacheEntries && FindNextFile(search, &item));
+        FindClose(search);
+    }
+    if (cancel && *cancel) return;
+    if (changed || cached.size() != current.size()) WriteRomCache(cachePath, revision, current);
+    games.reserve(current.size());
+    for (RomCache::const_iterator it = current.begin(); it != current.end(); ++it) games.push_back(it->second.game);
 }
 
 void KCaptureSave(NES* nes, KBytes& data) {

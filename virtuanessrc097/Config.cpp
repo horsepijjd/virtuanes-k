@@ -527,6 +527,7 @@ WORD	szKeyTemp[64];
 	netplay.bKSameDelay = CRegistry::GetProfileInt(section.c_str(), "SameInputDelay", netplay.bKSameDelay);
 	netplay.nKHostDelay = CRegistry::GetProfileInt(section.c_str(), "InputDelay1", netplay.nKHostDelay);
 	netplay.nKGuestDelay = CRegistry::GetProfileInt(section.c_str(), "GuestInputDelay", netplay.nKGuestDelay);
+	netplay.nKMaxPlayers = CRegistry::GetProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
 	CRegistry::GetProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory, sizeof(netplay.szKDirectory));
 	netplay.nRecentPort = CRegistry::GetProfileInt( section.c_str(), "RecnetPortNum", netplay.nRecentPort );
 	for( i = 0; i < netplay.nRecentPort; i++ ) {
@@ -750,6 +751,7 @@ CHAR	keys[64];
 	CRegistry::WriteProfileInt(section.c_str(), "SameInputDelay", netplay.bKSameDelay);
 	CRegistry::WriteProfileInt(section.c_str(), "InputDelay1", netplay.nKHostDelay);
 	CRegistry::WriteProfileInt(section.c_str(), "GuestInputDelay", netplay.nKGuestDelay);
+	CRegistry::WriteProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
 	CRegistry::WriteProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory);
 
 	CRegistry::WriteProfileInt( section.c_str(), "RecnetPortNum", netplay.nRecentPort );

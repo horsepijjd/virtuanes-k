@@ -27,13 +27,18 @@ struct KSetup {
     KSetup();
     bool host, romTransfer, stateTransfer, separateDelay;
     int inputDelay;
-    int players;
+    int players, maxPlayers;
     unsigned short port;
-    std::string address, directory, title, nick;
+    std::string address, directory, title, nick, localRom;
     KBytes rom, save, state;
     BYTE identity[32];
     BYTE settings[5];
     BYTE delay[4];
+};
+
+struct KRomEntry {
+    std::string path, title;
+    BYTE identity[32];
 };
 
 struct KFrame {
@@ -113,7 +118,8 @@ extern volatile LONG KTyping;
 
 bool KReadRom(NES* nes, KSetup& setup);
 bool KCheckRom(KBytes& data, const BYTE identity[32]);
-void KScanRoms(const std::string& directory, std::map<std::string, std::string>& names);
+void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel = NULL);
+bool KMatchRomPath(const char* path, const BYTE identity[32]);
 std::string KKailleraTitle(const char* path);
 bool KReadFile(const char* path, KBytes& data, size_t limit);
 bool KWriteFile(const char* path, const KBytes& data);

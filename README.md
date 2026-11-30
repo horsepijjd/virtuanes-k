@@ -4,19 +4,19 @@ This fork uses VirtuaNES 0.97. Windows builds are available for Visual C++ 6.0 x
 
 ## Direct netplay
 
-Open a ROM from any folder, then choose **File → NetPlay** or press **Ctrl+N**. Select **Host game**. Other players select **Join by address** and enter the host's address and TCP port. The host can press **Start game** once another player joins. The connected roster at startup determines the mode. Two players use P2P, and three or four use the built-in server.
+Open a ROM from any folder, then choose **File → NetPlay** or press **Ctrl+N**. Select **Host game** and set **Max players** to 2, 3, or 4, including yourself. The emulator remembers the limit. Other players select **Join by address** and enter the host's address and TCP port. The host can press **Start game** once another player joins. The connected roster at startup determines the mode. Two players use P2P, and three or four use the built-in server.
 
 The dialog shows each player's ping. In shared-delay mode, the host chooses the delay for everyone. With three or four players connected, the host can enable separate delays so each player can choose **Your delay**. **Auto** uses the measured round-trip time. Each player uses their local Player 1 controls.
 
 Online sessions automatically use the Four Score adapter for three or four players and standard controller ports for one or two. This applies to direct netplay and Kaillera. The two-player legacy connection uses standard ports. Your offline controller setting resumes after disconnecting.
 
-The host supplies the battery save at startup. A guest can receive the host's ROM when both sides enable **Allow ROM transfer**. Turn on **Start from current state** to start from the host's current checkpoint. In a running game, the host can load a save slot for all players if everyone enabled **Allow state transfer**. Received ROMs go in the `received` directory. Guest sessions keep transferred battery data in memory to protect the guest's save file. The direct protocol supports iNES ROMs and standard controllers. The original 0.97 connection dialog is available under **Legacy 0.97**.
+The host supplies the battery save at startup. A guest joining by address or from the waiting list uses the currently loaded matching ROM or automatically opens a match from the configured ROM folder. Matches use the ROM hash, so renamed files work. If no local match is available, both sides can enable **Allow ROM transfer**. Received ROMs go in the `received` directory. Turn on **Start from current state** to start from the host's current checkpoint. In a running game, the host can load a save slot for all players if everyone enabled **Allow state transfer**. Guest sessions keep transferred battery data in memory to protect the guest's save file. The direct protocol supports iNES ROMs and standard controllers. The original 0.97 connection dialog is available under **Legacy 0.97**.
 
 Press **T** to compose chat in the game window. A blinking underscore marks the cursor. **Enter** sends and **Esc** cancels. Long messages wrap at word boundaries on screen. Offline messages contain the text you enter, and online messages include the sender's nickname. **File → Netplay Chat Window** opens the separate chat window during direct netplay, offline movie recording with chat enabled, or movie playback. You can send chat from the window while recording and read the transcript during playback. **Automatic Movies and Chat** has independent checkboxes for opening the window automatically during netplay and showing live messages in the game. Online sessions block cheats, Game Genie, local controller type changes, and other emulator settings that could change the game state.
 
 ## Waiting games
 
-The optional waiting-game directory lists the host's nickname, game, address, and capacity while the emulator is waiting. Players connect directly to the host for gameplay. The directory is distributed as the independent VirtuaNet project.
+The optional waiting-game directory lists the host's nickname, game, address, and **current/max** roster while the emulator is waiting. Both numbers include the host. Players connect directly to the host for gameplay. The directory is distributed as the independent VirtuaNet project.
 
 ```powershell
 cargo run --manifest-path path/to/VirtuaNet/Cargo.toml --offline --release -- 0.0.0.0:7846
@@ -26,7 +26,7 @@ In the netplay dialog, enter the server address in **Directory**. A host selects
 
 ## Kaillera and movies
 
-Choose **File → Kaillera** or press **Ctrl+K** to open the client. It scans the configured ROM folder, which defaults to `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session, leaving the configured folder untouched. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
+Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
 
 Kaillera synchronizes the first player's battery save at multiplayer startup and allows the first player to load a synchronized save state during play. A one-player game uses the local save and controller. Set `KailleraTransferState=0` in the `[Netplay]` section of `VirtuaNES.ini` to decline state transfer. All players need a compatible VirtuaNES-K build and matching ROM data.
 

@@ -347,6 +347,7 @@
 #define IDS_CUT_K_MOVIES 0x06e1
 #define IDC_K_HOST 8100
 #define IDC_K_JOIN 8102
+#define IDC_K_MAX_PLAYERS 8104
 #define IDC_K_PORT 8105
 #define IDC_K_ADDRESS 8106
 #define IDC_K_NICK 8107

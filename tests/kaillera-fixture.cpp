@@ -26,10 +26,16 @@ extern "C" __declspec(dllexport) int WINAPI kailleraSetInfos(kailleraInfos* info
         fputs(infos->gameList, name);
         fclose(name);
     }
+    FILE* list = fopen("kaillera-fixture-games.txt", "wb");
+    if (list) {
+        for (const char* game = infos->gameList; *game; game += strlen(game) + 1) fprintf(list, "%s\n", game);
+        fclose(list);
+    }
     return 0;
 }
 
 extern "C" __declspec(dllexport) int WINAPI kailleraSelectServerDialog(HWND) {
+    if (GetFileAttributesA("kaillera-fixture-list-only.txt") != INVALID_FILE_ATTRIBUTES) return 0;
     players = 2;
     FILE* settings = fopen("kaillera-fixture-players.txt", "rb");
     if (settings) {

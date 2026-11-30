@@ -672,7 +672,7 @@ class	CCfgNetPlay
 public:
 	RECT	rcChatPos;
 	BOOL bKRom, bKState, bKailleraState, bKSameDelay;
-	INT nKHostDelay, nKGuestDelay;
+	INT nKHostDelay, nKGuestDelay, nKMaxPlayers;
 	CHAR szKDirectory[128];
 
 	INT	nRecentPort, nRecentHost;
@@ -688,6 +688,7 @@ public:
 		bKRom = bKState = FALSE;
 		bKailleraState = bKSameDelay = TRUE;
 		nKHostDelay = nKGuestDelay = -1;
+		nKMaxPlayers = 4;
 		szKDirectory[0] = 0;
 
 		for( INT i = 0; i < 16; i++ ) {
