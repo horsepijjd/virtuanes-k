@@ -809,7 +809,7 @@ try {
                     [VirtuaTest]::Command($join, 8113)
                     [void](Wait-For 'the directory row in the emulator' { [VirtuaTest]::Read($join, 8115) -match 'Select a game' })
                     $row = [VirtuaTest]::FirstGame($join)
-                    if ($row -notmatch '^Host - NetplayFixture' -or !$row.Contains("1/$capacity players")) { throw 'The emulator listing did not show the host nickname and roster' }
+                    if (!$row.StartsWith("1/$capacity players  Host - NetplayFixture")) { throw 'The emulator listing did not show the host nickname and roster' }
                     [VirtuaTest]::Capture(@($join), "$case/02-directory-list.png")
                     [VirtuaTest]::ChooseFirstGame($join)
                 }

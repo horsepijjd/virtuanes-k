@@ -741,8 +741,8 @@ bool KListGames(const char* directory, std::vector<std::string>& addresses,
         if (!Unhex(encodedTitle, 0, encodedTitle.size(), title) || !Unhex(encodedHost, 0, encodedHost.size(), host)) return false;
         addresses.push_back(fields[1]);
         host = Clean(ConvertText(host, CP_UTF8, CP_ACP), 32);
-        labels.push_back((host.empty() ? "" : host + " - ") + Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + " (" +
-                         currentPlayers + "/" + maxPlayers + " players)  " + fields[1]);
+        labels.push_back(currentPlayers + "/" + maxPlayers + " players  " + (host.empty() ? "" : host + " - ") +
+                         Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + "  " + fields[1]);
     } while (ReadLine(socket.value, line, started));
     return false;
 }
