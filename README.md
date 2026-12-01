@@ -24,6 +24,8 @@ cargo run --manifest-path path/to/VirtuaNet/Cargo.toml --offline --release -- 0.
 
 In the netplay dialog, enter the server address in **Directory**. A host selects **List my game** to publish the listing. A guest uses **Refresh** and selects a row to fill in the host address. The default directory port is TCP 7846. Use the same build on all peers for the current direct netplay protocol. Use **Legacy 0.97** for the original connection protocol.
 
+The directory verifies listed games by connecting to the host's advertised TCP game port and checking a reply from the emulator. For Internet hosting behind a router, the game port must be reachable from the directory. Use the updated emulator and directory server for verified listings. Hosting by direct address remains available with **List my game** cleared.
+
 ## Kaillera and movies
 
 Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.

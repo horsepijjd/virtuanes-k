@@ -214,10 +214,10 @@ bool SendLine(SOCKET socket, const std::string& text) {
     return Transfer(socket, const_cast<char*>(text.data()), text.size(), true, GetTickCount(), 1500, NULL);
 }
 
-bool ReadLine(SOCKET socket, std::string& line, DWORD started) {
+bool ReadLine(SOCKET socket, std::string& line, DWORD started, const volatile LONG* cancel = NULL) {
     line = "";
     char byte;
-    while (line.size() < 1536 && Transfer(socket, &byte, 1, false, started, 1800, NULL)) {
+    while (line.size() < 1536 && Transfer(socket, &byte, 1, false, started, 1800, cancel)) {
         if (byte == '\n') return true;
         line += byte;
     }
@@ -275,14 +275,42 @@ std::string DirectoryRequest(SOCKET socket, const std::string& message) {
     return reply;
 }
 
-std::string Register(SOCKET socket, const KSetup& setup, bool roster) {
+std::string Register(SOCKET socket, SOCKET listener, const KSetup& setup, const volatile LONG* cancel) {
     char fields[40];
-    sprintf(fields, "%s\t%u\t%d\t", roster ? "HOST3" : "HOST2", setup.port, setup.maxPlayers);
+    sprintf(fields, "HOST4\t%u\t%d\t", setup.port, setup.maxPlayers);
     std::string nickname = Clean(setup.nick, 32);
     if (nickname.empty()) nickname = "Player";
     std::string message = fields + Hex(ConvertText(Clean(setup.title, 160), CP_ACP, CP_UTF8)) + "\t" +
         Hex(ConvertText(nickname, CP_ACP, CP_UTF8));
-    return DirectoryRequest(socket, message + "\n");
+    std::string reply;
+    if (socket == INVALID_SOCKET || !SendLine(socket, message + "\n") || !ReadLine(socket, reply, GetTickCount(), cancel)) return "";
+    if (reply.compare(0, 7, "VERIFY\t")) return reply == "OK" ? "ERR_VERSION" : reply;
+    std::string nonce;
+    if (reply.size() != 39 || !Unhex(reply, 7, reply.size(), nonce)) return "";
+    const std::string proof = "VNPROOF\t" + reply.substr(7) + "\n";
+    const char probe[] = "VNPROBE\n";
+    bool answered = false;
+    DWORD started = GetTickCount();
+    while (!*cancel && GetTickCount() - started < 6500) {
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(socket, &readable);
+        FD_SET(listener, &readable);
+        timeval wait = { 0, 100000 };
+        const int ready = select(0, &readable, NULL, NULL, &wait);
+        if (ready == SOCKET_ERROR) return "";
+        if (!ready) continue;
+        if (FD_ISSET(socket, &readable)) {
+            if (!ReadLine(socket, reply, GetTickCount(), cancel)) return "";
+            return reply == "OK" && !answered ? "ERR_PORT" : reply;
+        }
+        Socket callback(accept(listener, NULL, NULL));
+        char request[sizeof(probe) - 1];
+        if (callback.value != INVALID_SOCKET && Configure(callback.value) &&
+            Transfer(callback.value, request, sizeof(request), false, GetTickCount(), 1000, cancel) &&
+            !memcmp(request, probe, sizeof(request)) && SendLine(callback.value, proof)) answered = true;
+    }
+    return "ERR_PORT";
 }
 
 std::string Clean(const std::string& text, size_t limit) {
@@ -390,17 +418,12 @@ bool KNetwork::RunHost() {
     }
 
     Socket directory;
-    bool publishRoster = true;
     if (!setup.directory.empty()) {
         directory.Reset(Dial(setup.directory, 7846, 1500, &cancel));
-        std::string reply = Register(directory.value, setup, publishRoster);
-        if (reply == "ERR") {
-            publishRoster = false;
-            directory.Reset(Dial(setup.directory, 7846, 1500, &cancel));
-            reply = Register(directory.value, setup, publishRoster);
-        }
+        std::string reply = Register(directory.value, listener.value, setup, &cancel);
         if (reply != "OK") {
-            error = "Could not list the game. Check the directory address or clear List my game.";
+            if (reply == "ERR_PORT") error = "The directory could not verify your TCP game port. Check port forwarding or clear List my game.";
+            else error = "Could not list the game. Check the directory address and version or clear List my game.";
             return false;
         }
     }
@@ -434,9 +457,9 @@ bool KNetwork::RunHost() {
             --i;
         }
         if (directory.value != INVALID_SOCKET &&
-            (GetTickCount() - heartbeat >= 5000 || (publishRoster && publishedPlayers != player))) {
+            (GetTickCount() - heartbeat >= 5000 || publishedPlayers != player)) {
             char command[24] = "PING\n";
-            if (publishRoster && publishedPlayers != player) sprintf(command, "COUNT\t%d\n", player);
+            if (publishedPlayers != player) sprintf(command, "COUNT\t%d\n", player);
             if (DirectoryRequest(directory.value, command) != "OK") {
                 error = "The waiting-game directory connection was lost.";
                 return false;
