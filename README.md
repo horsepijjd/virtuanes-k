@@ -1,6 +1,20 @@
 # VirtuaNES-K 0.97.1
 
-This fork uses VirtuaNES 0.97. Windows builds are available for Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Keep `VirtuaNES-K.exe`, `English.vlp`, and the matching `kailleraclient.dll` together. Use a separate directory for each player when running multiple copies on one PC.
+VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera, automatic movies, and chat. Windows builds target Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Place `English.vlp` beside the executable for English menus. To use Kaillera, add the architecture-matched `kailleraclient.dll` in the same directory. Use a separate directory for each player when running multiple copies on one PC.
+
+## Screenshots
+
+**Waiting games**
+
+![VirtuaNES-K waiting games browser with the game title, host nickname, and available player slots](docs/screenshots/waiting-games.png)
+
+**Four-player hosting**
+
+![VirtuaNES-K host dialog with four connected players, individual pings, and delay controls](docs/screenshots/four-player-host.png)
+
+**Netplay chat**
+
+![The separate VirtuaNES-K netplay chat window showing the session transcript](docs/screenshots/netplay-chat.png)
 
 ## Direct netplay
 

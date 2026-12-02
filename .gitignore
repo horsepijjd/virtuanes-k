@@ -14,3 +14,8 @@
 *.st?
 desktop.ini
 /rom-list.cache
+/roms/
+/received/
+*.nes
+*.fds
+*.srm
