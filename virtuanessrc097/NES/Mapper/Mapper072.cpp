@@ -23,8 +23,10 @@ DEBUGOUT( "SOUND CODE:%02X\n", addr & 0x1F );
 
 			// OSD‚É‚·‚é‚×‚«‚©c
 			if( Config.sound.bExtraSoundEnable ) {
-				DirectSound.EsfAllStop();
-				DirectSound.EsfPlay( ESF_MOETENNIS_00+(addr&0x1F) );
+				if (!nes->IsNetPreview()) {
+					DirectSound.EsfAllStop();
+					DirectSound.EsfPlay( ESF_MOETENNIS_00+(addr&0x1F) );
+				}
 			}
 		}
 	}

@@ -252,14 +252,18 @@ bool KWriteFile(const char* path, const KBytes& data) {
     return fclose(file) == 0 && ok;
 }
 
-bool KReadRom(NES* nes, KSetup& setup) {
-    if (!nes || nes->rom->IsIpsPatched() || nes->rom->IsNSF() || nes->rom->GetMapperNo() == 20) return false;
+bool KReadRomImage(const char* path, KSetup& setup) {
     size_t offset, size;
-    const char* path = nes->rom->GetFullPathName();
     if (!OriginalImage(path, setup.rom, offset, size)) return false;
     setup.rom.resize(offset + size);
     if (!Hash(&setup.rom[0], static_cast<DWORD>(setup.rom.size()), setup.identity)) return false;
     setup.title = GameName(path, &setup.rom[offset], static_cast<DWORD>(size));
+    return true;
+}
+
+bool KReadRom(NES* nes, KSetup& setup) {
+    if (!nes || nes->rom->IsIpsPatched() || nes->rom->IsNSF() || nes->rom->GetMapperNo() == 20 ||
+        !KReadRomImage(nes->rom->GetFullPathName(), setup)) return false;
     setup.settings[0] = static_cast<BYTE>(nes->GetRenderMethod());
     setup.settings[1] = static_cast<BYTE>(nes->GetIrqType());
     setup.settings[2] = nes->GetFrameIRQmode() ? 1 : 0;

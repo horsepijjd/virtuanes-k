@@ -1,229 +1,231 @@
-//
-// AVI File Writer
-//
+#include "AviWriter.h"
+#include <stdio.h>
 
-#include "aviwriter.h"
-#include "macro.h"
+#pragma comment(lib, "vfw32.lib")
 
-#pragma	comment(lib, "vfw32.lib")
-
-CAVIWriter::CAVIWriter() : 
-m_pAviFile(NULL),
-m_pVideoStream(NULL),
-m_pAudioStream(NULL),
-m_pVideoStreamCompress(NULL),
-m_pVideoFormat(NULL),
-m_FrameNumber(0),
-m_SampleNumber(0)
+CAVIWriter::CAVIWriter() :
+    bitmap(NULL), part(0), leadFrames(0), lagCorrection(DwStart),
+    openDml(false), useAcm(false), compressingVideo(false), writeFailed(false)
 {
-	::AVIFileInit();
-
-	ZEROMEMORY( &m_VideoStreamInfo, sizeof(m_VideoStreamInfo) );
-	m_VideoStreamInfo.fccType    = streamtypeVIDEO;
-	m_VideoStreamInfo.fccHandler = comptypeDIB;
-	m_VideoStreamInfo.dwQuality  = (DWORD)-1;
-
-	// default formats
-	SetAudioFormat( 44100, 16, 1 );
-	SetFrameRate( 100, 60*100 );
-	
-	ZEROMEMORY( &m_VideoOption, sizeof(m_VideoOption) );
-	m_VideoOption.fccType    = streamtypeVIDEO;
-	m_VideoOption.fccHandler = comptypeDIB;
-
-	ZEROMEMORY( &m_Compvers, sizeof(m_Compvers) );
-	m_Compvers.cbSize    = sizeof(COMPVARS);
-	m_Compvers.dwFlags    = ICMF_COMPVARS_VALID;
-	m_Compvers.fccHandler = comptypeDIB;
-	m_Compvers.lQ         = ICQUALITY_DEFAULT;
-	m_Compvers.lKey       = 15;
+    ZeroMemory(&compressor, sizeof(compressor));
+    compressor.cbSize = sizeof(compressor);
+    compressor.dwFlags = ICMF_COMPVARS_VALID;
+    compressor.fccHandler = comptypeDIB;
+    compressor.lQ = ICQUALITY_DEFAULT;
+    compressor.lKey = 15;
+    SetAudioFormat(44100, 16, 1);
+    SetFrameRate(1, 60);
 }
 
 CAVIWriter::~CAVIWriter()
 {
-	Close();
-	::AVIFileExit();
+    Close();
+    if (compressor.hic)
+        ICCompressorFree(&compressor);
 }
 
-bool	CAVIWriter::Open( const char* fname )
+bool CAVIWriter::SelectVideoFormat(HWND parent)
 {
-	if( !m_pVideoFormat )
-		return	false;
-
-	::DeleteFile( fname );
-
-	if( ::AVIFileOpen( &m_pAviFile, fname, OF_WRITE | OF_CREATE, NULL ) ) {
-		return	false;
-	}
-
-	// Video Stream
-	if( ::AVIFileCreateStream( m_pAviFile, &m_pVideoStream, &m_VideoStreamInfo ) ) {
-		Close();
-		return	false;
-	}
-	if( ::AVIMakeCompressedStream( &m_pVideoStreamCompress, m_pVideoStream, &m_VideoOption, NULL ) != AVIERR_OK ) {
-		Close();
-		return	false;
-	}
-	if( ::AVIStreamSetFormat( m_pVideoStreamCompress, 0, m_pVideoFormat, m_pVideoFormat->biSize + m_pVideoFormat->biClrUsed * sizeof(RGBQUAD) ) ) {
-		Close();
-		return	false;
-	}
-
-	// Audio Stream
-	if( ::AVIFileCreateStream( m_pAviFile, &m_pAudioStream, &m_AudioStreamInfo ) ) {
-		Close();
-		return	false;
-	}
-	if( ::AVIStreamSetFormat( m_pAudioStream, 0, &m_AudioFormat, sizeof(WAVEFORMATEX) ) ) {
-		Close();
-		return	false;
-	}
-
-	m_FrameNumber = 0;
-	m_SampleNumber = 0;
-
-	return	true;
+    COMPVARS selected;
+    ZeroMemory(&selected, sizeof(selected));
+    selected.cbSize = sizeof(selected);
+    if (!ICCompressorChoose(parent, ICMF_CHOOSE_DATARATE | ICMF_CHOOSE_KEYFRAME,
+                            bitmap, NULL, &selected, NULL))
+        return false;
+    if (compressor.hic)
+        ICCompressorFree(&compressor);
+    compressor = selected;
+    return true;
 }
 
-void	CAVIWriter::Close()
+void CAVIWriter::SetVideoFormat(BITMAPINFOHEADER* format)
 {
-	if( m_pAudioStream ) {
-		::AVIStreamClose( m_pAudioStream );
-		m_pAudioStream = NULL;
-	}
-	if( m_pVideoStreamCompress ) {
-		::AVIStreamClose( m_pVideoStreamCompress );
-		m_pVideoStreamCompress = NULL;
-	}
-	if( m_pVideoStream ) {
-		::AVIStreamClose( m_pVideoStream );
-		m_pVideoStream = NULL;
-	}
-	if( m_pAviFile ) {
-		::AVIFileClose( m_pAviFile );
-		m_pAviFile = NULL;
-	}
+    bitmap = format;
 }
 
-
-bool	CAVIWriter::SelectVideoFormat( HWND hWnd )
+void CAVIWriter::SetAudioFormat(DWORD rate, WORD bits, INT channels)
 {
-	m_Compvers.dwFlags = ICMF_COMPVARS_VALID;
-	m_Compvers.lpState = NULL;
-	m_Compvers.cbState = 0;
+    ZeroMemory(&pcm, sizeof(pcm));
+    pcm.wFormatTag = WAVE_FORMAT_PCM;
+    pcm.nChannels = WORD(channels);
+    pcm.nSamplesPerSec = rate;
+    pcm.wBitsPerSample = bits;
+    pcm.nBlockAlign = WORD(channels * bits / 8);
+    pcm.nAvgBytesPerSec = rate * pcm.nBlockAlign;
 
-	if( !::ICCompressorChoose( hWnd, ICMF_CHOOSE_DATARATE | ICMF_CHOOSE_KEYFRAME,
-				m_pVideoFormat, NULL, &m_Compvers, NULL) )
-		return	false;
-
-	m_VideoStreamInfo.fccHandler = m_Compvers.fccHandler;
-
-	ZEROMEMORY( &m_VideoOption, sizeof(m_VideoOption) );
-	m_VideoOption.fccType          = streamtypeVIDEO;
-	m_VideoOption.fccHandler       = m_Compvers.fccHandler;
-	m_VideoOption.dwKeyFrameEvery  = m_Compvers.lKey;
-	m_VideoOption.dwQuality        = m_Compvers.lQ;
-	m_VideoOption.dwBytesPerSecond = m_Compvers.lDataRate;
-	m_VideoOption.dwFlags          = ((m_Compvers.lDataRate > 0) ? AVICOMPRESSF_DATARATE : 0)
-					|((m_Compvers.lKey > 0 ) ? AVICOMPRESSF_KEYFRAMES : 0);
-
-	::ICCompressorFree( &m_Compvers );
-
-	return	true;
+    pcmFormat.handler = 0;
+    pcmFormat.start = 0;
+    pcmFormat.scale = pcm.nBlockAlign;
+    pcmFormat.rate = pcm.nAvgBytesPerSec;
+    pcmFormat.sampleSize = pcm.nBlockAlign;
+    pcmFormat.bufferSize = pcm.nAvgBytesPerSec / 25;
+    const BYTE* data = reinterpret_cast<const BYTE*>(&pcm);
+    pcmFormat.data.assign(data, data + sizeof(pcm));
 }
 
-void	CAVIWriter::SetVideoFormat( BITMAPINFOHEADER* bih )
+void CAVIWriter::SetFrameRate(DWORD scale, DWORD rate)
 {
-	m_pVideoFormat = bih;
+    videoFormat.scale = scale;
+    videoFormat.rate = rate;
 }
 
-void	CAVIWriter::SetAudioFormat( const DWORD rate, const WORD bits, const INT channels )
+CAVIWriter::OpenResult CAVIWriter::Open(const char* path, bool extended, bool audioCompression,
+                                       LagCorrection correction)
 {
-	m_AudioFormat.wFormatTag      = WAVE_FORMAT_PCM;
-	m_AudioFormat.nSamplesPerSec  = rate;
-	m_AudioFormat.wBitsPerSample  = bits;
-	m_AudioFormat.nChannels       = channels;
-	m_AudioFormat.nBlockAlign     = m_AudioFormat.nChannels * m_AudioFormat.wBitsPerSample / 8;
-	m_AudioFormat.nAvgBytesPerSec = m_AudioFormat.nSamplesPerSec * m_AudioFormat.nBlockAlign;
-	m_AudioFormat.cbSize          = 0;
-
-	ZEROMEMORY( &m_AudioStreamInfo, sizeof(m_AudioStreamInfo) );
-	m_AudioStreamInfo.fccType         = streamtypeAUDIO;
-//	m_AudioStreamInfo.fccHandler      = comptypeDIB;
-	m_AudioStreamInfo.fccHandler      = m_AudioFormat.wFormatTag;
-	m_AudioStreamInfo.dwScale         = m_AudioFormat.nBlockAlign;
-	m_AudioStreamInfo.dwInitialFrames = 1;
-	m_AudioStreamInfo.dwRate          = m_AudioFormat.nAvgBytesPerSec;
-	m_AudioStreamInfo.dwQuality       = (DWORD)-1;
-	m_AudioStreamInfo.dwSampleSize    = m_AudioFormat.nBlockAlign;
+    Close();
+    if (!bitmap || !videoFormat.scale || !videoFormat.rate)
+        return VideoError;
+    if (audioCompression && !HasAudioFormat())
+        return AudioError;
+    openDml = extended;
+    useAcm = audioCompression;
+    lagCorrection = correction;
+    basePath = path;
+    part = 1;
+    return OpenPart(path, true);
 }
 
-void	CAVIWriter::SetFrameRate( const DWORD scale, const DWORD rate )
+CAVIWriter::OpenResult CAVIWriter::OpenPart(const char* path, bool replace)
 {
-	m_FrameRate = rate;
+    writeFailed = false;
+    leadFrames = 0;
+    leadSilence.clear();
+    videoFormat.start = 0;
+    if (useAcm) {
+        if (!acm.Start(lagCorrection == TrimAudio))
+            return AudioError;
+        const DWORD delay = acm.DelaySamples();
+        if (delay && lagCorrection != TrimAudio) {
+            // Both video offsets use whole frames. Pad audio by the rounding difference.
+            const unsigned __int64 clock = (unsigned __int64)pcm.nSamplesPerSec * videoFormat.scale;
+            const DWORD frames = DWORD(((unsigned __int64)delay * videoFormat.rate + clock - 1) / clock);
+            const DWORD silence = DWORD(frames * clock / videoFormat.rate) - delay;
+            leadSilence.assign(silence * pcm.nBlockAlign, pcm.wBitsPerSample == 8 ? 128 : 0);
+            if (lagCorrection == DwStart)
+                videoFormat.start = frames;
+            else
+                leadFrames = frames;
+        }
+    }
 
-//	ZEROMEMORY( &m_VideoStreamInfo, sizeof(m_VideoStreamInfo) );
-//	m_VideoStreamInfo.fccType    = streamtypeVIDEO;
-//	m_VideoStreamInfo.fccHandler = comptypeDIB;
-	m_VideoStreamInfo.dwScale    = scale;
-	m_VideoStreamInfo.dwRate     = rate;
-//	m_VideoStreamInfo.dwQuality  = (DWORD)-1;
+    videoFormat.handler = comptypeDIB;
+    videoFormat.sampleSize = 0;
+    videoFormat.bufferSize = bitmap->biSizeImage;
+    if (compressor.hic && compressor.fccHandler && compressor.fccHandler != comptypeDIB) {
+        const LRESULT size = ICCompressGetFormatSize(compressor.hic, bitmap);
+        if (size < (LRESULT)sizeof(BITMAPINFOHEADER) || size > 1024 * 1024) {
+            acm.Stop();
+            return VideoError;
+        }
+        videoFormat.data.resize(size);
+        BITMAPINFOHEADER* format = reinterpret_cast<BITMAPINFOHEADER*>(&videoFormat.data[0]);
+        if (ICCompressGetFormat(compressor.hic, bitmap, format) != ICERR_OK ||
+            !ICSeqCompressFrameStart(&compressor, reinterpret_cast<BITMAPINFO*>(bitmap))) {
+            acm.Stop();
+            return VideoError;
+        }
+        compressingVideo = true;
+        videoFormat.handler = compressor.fccHandler;
+        videoFormat.bufferSize = ICCompressGetSize(compressor.hic, bitmap, format);
+    } else {
+        const BYTE* format = reinterpret_cast<const BYTE*>(bitmap);
+        videoFormat.data.assign(format, format + bitmap->biSize + bitmap->biClrUsed * sizeof(RGBQUAD));
+    }
+
+    if (container.Open(path, openDml, replace, WORD(bitmap->biWidth), WORD(bitmap->biHeight),
+                       videoFormat, useAcm ? acm.Format() : pcmFormat))
+        return Opened;
+    ClosePart();
+    return FileError;
 }
 
-bool	CAVIWriter::WriteVideo( const char* video )
+bool CAVIWriter::ClosePart()
 {
-	if( !m_pAviFile )
-		return	false;
-
-#if	0
-	DWORD	dwFlags = 0;
-	if( m_VideoOption.dwFlags & AVICOMPRESSF_KEYFRAMES ) {
-		if( (m_FrameNumber % m_VideoOption.dwKeyFrameEvery) == 0 ) {
-			dwFlags = AVIIF_KEYFRAME;
-		}
-	}
-	if( ::AVIStreamWrite( m_pVideoStreamCompress, m_FrameNumber, 1, (void*)video,
-				m_pVideoFormat->biSizeImage, dwFlags, NULL, NULL ) ) {
-		Close();
-		return	false;
-	}
-#else
-	if( ::AVIStreamWrite( m_pVideoStreamCompress, m_FrameNumber, 1, (void*)video,
-				m_pVideoFormat->biSizeImage, AVIIF_KEYFRAME, NULL, NULL ) ) {
-		Close();
-		return	false;
-	}
-#endif
-	m_FrameNumber++;
-
-	return	true;
+    bool audioComplete = true;
+    if (useAcm && !writeFailed && container.IsOpen()) {
+        try {
+            audioComplete = acm.Finish(container);
+        } catch (...) {
+            audioComplete = false;
+        }
+    }
+    acm.Stop();
+    if (compressingVideo) {
+        ICSeqCompressFrameEnd(&compressor);
+        compressingVideo = false;
+    }
+    const bool closed = container.Close();
+    return !writeFailed && audioComplete && closed;
 }
 
-bool	CAVIWriter::WriteAudio( const char* audio, const int length )
+bool CAVIWriter::Close()
 {
-	if( !m_pAviFile )
-		return	false;
-
-	int	samples = length / m_AudioFormat.nBlockAlign;
-	if( ::AVIStreamWrite( m_pAudioStream, m_SampleNumber, samples, (void*)audio,
-				length, 0, NULL, NULL ) ) {
-		Close();
-		return	false;
-	}
-
-	m_SampleNumber += samples;
-
-	return	true;
+    const bool success = ClosePart();
+    writeFailed = false;
+    return success;
 }
 
-bool	CAVIWriter::WriteFrame( const char* video, const char* audio, const int length )
+bool CAVIWriter::NextPart()
 {
-	if( !WriteVideo( video ) )
-		return	false;
-	if( !WriteAudio( audio, length ) )
-		return	false;
-
-	return	true;
+    if (!ClosePart())
+        return false;
+    std::string path = basePath;
+    char suffix[24];
+    sprintf(suffix, "_part%lu", ++part);
+    const std::string::size_type dot = path.find_last_of('.');
+    const std::string::size_type slash = path.find_last_of("/\\");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        path.insert(dot, suffix);
+    else
+        path += suffix;
+    return OpenPart(path.c_str(), false) == Opened;
 }
 
+bool CAVIWriter::WriteVideo(const char* video)
+{
+    if (!container.IsOpen() || writeFailed)
+        return false;
+    if (container.NeedsSplit() && !NextPart()) {
+        writeFailed = true;
+        return false;
+    }
+    const DWORD copies = leadFrames + 1;
+    leadFrames = 0;
+    for (DWORD i = 0; i < copies; ++i) {
+        if (!WritePicture(video)) {
+            writeFailed = true;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CAVIWriter::WritePicture(const char* video)
+{
+    if (!compressingVideo)
+        return container.Append(0, video, bitmap->biSizeImage, true);
+    BOOL keyFrame = FALSE;
+    LONG bytes = 0;
+    const void* data = ICSeqCompressFrame(&compressor, 0, (void*)video, &keyFrame, &bytes);
+    return data && bytes >= 0 && container.Append(0, data, DWORD(bytes), bytes && keyFrame);
+}
+
+bool CAVIWriter::WriteAudio(const char* audio, int length)
+{
+    if (!container.IsOpen() || writeFailed || length < 0 || length % pcm.nBlockAlign)
+        return false;
+    if (!length)
+        return true;
+    if (!leadSilence.empty()) {
+        const bool success = acm.Write(container, &leadSilence[0], DWORD(leadSilence.size()));
+        leadSilence.clear();
+        if (!success) {
+            writeFailed = true;
+            return false;
+        }
+    }
+    const bool success = useAcm ? acm.Write(container, (const BYTE*)audio, DWORD(length)) :
+                                 container.Append(1, audio, DWORD(length), true);
+    writeFailed = !success;
+    return success;
+}

@@ -146,6 +146,7 @@ public:
 protected:
 	static	void	DiskCommand( BYTE cmd );
 	static	BOOL	FrameInput();
+	static	BOOL	RunFrame(BOOL draw);
 
 	static	DWORD WINAPI	ThreadProc( LPVOID lpVoid );
 	// サウンドストリーミング用

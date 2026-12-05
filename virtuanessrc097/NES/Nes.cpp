@@ -137,6 +137,7 @@ NES::NES( const char* fname, BOOL readOnlyMedia )
 	DEBUGOUT( "VirtuaNES - NES Emulator for Win32 by Norix (C)2001\n" );
 
 	m_bDiskThrottle = FALSE;
+	m_netPreview = false;
 	m_CommandRequest = 0;
 
 	m_nSnapNo = 0;
@@ -3107,6 +3108,78 @@ void	NES::GetMovieInfo( WORD& wRecVersion, WORD& wVersion, DWORD& dwRecordFrames
 }
 
 // ñàÉtÉåÅ[ÉÄåƒÇ—èoÇ∑
+namespace {
+struct RollbackRegion {
+	void* address;
+	size_t size;
+};
+
+class RollbackCheckpoint {
+public:
+	RollbackCheckpoint(const RollbackRegion* regions, size_t count, vector<BYTE>& bytes)
+		: regions(regions), count(count), bytes(bytes) {
+		size_t size = 0;
+		for (size_t i = 0; i < count; ++i) size += regions[i].size;
+		bytes.resize(size);
+		BYTE* out = &bytes[0];
+		for (size_t region = 0; region < count; ++region) {
+			memcpy(out, regions[region].address, regions[region].size);
+			out += regions[region].size;
+		}
+	}
+
+	~RollbackCheckpoint() {
+		const BYTE* in = &bytes[0];
+		for (size_t i = 0; i < count; ++i) {
+			memcpy(regions[i].address, in, regions[i].size);
+			in += regions[i].size;
+		}
+	}
+
+private:
+	RollbackCheckpoint(const RollbackCheckpoint&);
+	RollbackCheckpoint& operator=(const RollbackCheckpoint&);
+	const RollbackRegion* regions;
+	size_t count;
+	vector<BYTE>& bytes;
+};
+}
+
+bool NES::PreviewNetFrames(const DWORD* inputs, size_t count, vector<BYTE>& checkpoint)
+{
+	if (!count || pad->GetExController() != PAD::EXCONTROLLER_NONE ||
+	    IsTapePlay() || IsTapeRec() || IsBarcodeEnable() || IsBarcode2Enable()) return false;
+
+	// Disk savestates flush the sound queue and omit live CPU, PPU and mapper data.
+	// These bytes are restored into the same objects before any audio or movie work.
+	const RollbackRegion regions[] = {
+		{ cpu, sizeof(*cpu) }, { ppu, sizeof(*ppu) }, { pad, sizeof(*pad) },
+		{ apu, sizeof(*apu) }, { mapper, mapper->GetRollbackSize() },
+		{ CPU_MEM_BANK, sizeof(CPU_MEM_BANK) }, { CPU_MEM_TYPE, sizeof(CPU_MEM_TYPE) },
+		{ CPU_MEM_PAGE, sizeof(CPU_MEM_PAGE) }, { PPU_MEM_BANK, sizeof(PPU_MEM_BANK) },
+		{ PPU_MEM_TYPE, sizeof(PPU_MEM_TYPE) }, { PPU_MEM_PAGE, sizeof(PPU_MEM_PAGE) },
+		{ CRAM_USED, sizeof(CRAM_USED) },
+		{ RAM, sizeof(RAM) }, { WRAM, sizeof(WRAM) }, { DRAM, sizeof(DRAM) },
+		{ XRAM, sizeof(XRAM) }, { ERAM, sizeof(ERAM) }, { CRAM, sizeof(CRAM) },
+		{ VRAM, sizeof(VRAM) }, { SPRAM, sizeof(SPRAM) }, { BGPAL, sizeof(BGPAL) },
+		{ SPPAL, sizeof(SPPAL) }, { CPUREG, sizeof(CPUREG) }, { PPUREG, sizeof(PPUREG) },
+		{ &FrameIRQ, sizeof(FrameIRQ) }, { &PPU56Toggle, sizeof(PPU56Toggle) },
+		{ &PPU7_Temp, sizeof(PPU7_Temp) }, { &loopy_t, sizeof(loopy_t) },
+		{ &loopy_v, sizeof(loopy_v) }, { &loopy_x, sizeof(loopy_x) },
+		{ &base_cycles, sizeof(base_cycles) }, { &emul_cycles, sizeof(emul_cycles) },
+		{ &NES_scanline, sizeof(NES_scanline) }, { &bZapper, sizeof(bZapper) },
+		{ &m_bPadStrobe, sizeof(m_bPadStrobe) }, { &m_TapeIn, sizeof(m_TapeIn) },
+		{ &m_netPreview, sizeof(m_netPreview) }
+	};
+	RollbackCheckpoint saved(regions, sizeof(regions) / sizeof(regions[0]), checkpoint);
+	m_netPreview = true;
+	for (size_t i = 0; i < count; ++i) {
+		pad->SetSyncData(inputs[i]);
+		EmulateFrame(TRUE);
+	}
+	return true;
+}
+
 void NES::SetNetDeterministic(BOOL enabled, INT players)
 {
 	m_bNetDeterministic = enabled;

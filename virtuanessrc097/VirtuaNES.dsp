@@ -167,6 +167,14 @@ SOURCE=.\Archive.cpp
 # End Source File
 # Begin Source File
 
+SOURCE=.\AviAudio.cpp
+# End Source File
+# Begin Source File
+
+SOURCE=.\AviContainer.cpp
+# End Source File
+# Begin Source File
+
 SOURCE=.\AviConvDlg.cpp
 # End Source File
 # Begin Source File
@@ -285,6 +293,10 @@ SOURCE=.\KNet.cpp
 SOURCE=.\KData.cpp
 # End Source File
 # Begin Source File
+SOURCE=.\KBridge.cpp
+# End Source File
+# Begin Source File
+
 SOURCE=.\KDialogs.cpp
 # End Source File
 # Begin Source File
@@ -373,6 +385,14 @@ SOURCE=.\App.h
 # Begin Source File
 
 SOURCE=.\Archive.h
+# End Source File
+# Begin Source File
+
+SOURCE=.\AviAudio.h
+# End Source File
+# Begin Source File
+
+SOURCE=.\AviContainer.h
 # End Source File
 # Begin Source File
 

@@ -1,16 +1,36 @@
 name: Windows build
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  x86:
+  emulator:
     runs-on: windows-2022
+    strategy:
+      matrix:
+        arch: [x86, x64]
     steps:
       - uses: actions/checkout@v4
-      - name: Build the x86 executable
+      - name: Install x64 zlib
+        if: matrix.arch == 'x64'
+        run: vcpkg install zlib:x64-windows-static
+      - name: Build the executable
         shell: powershell
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $compiler = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Auxiliary\Build\vcvarsall.bat' | Select-Object -First 1
           if (!$compiler) { throw 'Visual C++ build tools are missing' }
-          .\build.ps1 -Toolchain x86 -VS2019 $compiler
+          $arch = '${{ matrix.arch }}'
+          $options = @{ Toolchain = $arch; VS2019 = $compiler; OutputDirectory = "build/release/$arch" }
+          if ($arch -eq 'x64') {
+            $options.Zlib = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows-static/lib/zlib.lib'
+          }
+          .\build.ps1 @options
+      - name: Package release candidate
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: python -B package-release.py windows-${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: virtuanes-k-windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error

@@ -1,4 +1,5 @@
 #include "KNet.h"
+#include "KBridge.h"
 
 #include <process.h>
 #include <stdio.h>
@@ -23,8 +24,12 @@ const size_t romLimit = 8 * 1024 * 1024;
 const size_t stateLimit = 512 * 1024;
 const size_t saveLimit = 128 * 1024;
 const size_t chatLimit = 160;
-enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting, RomOffer, RomChoice };
-enum { AllowRom = 1, AllowState = 2, CanFindRom = 4 };
+enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting, RomOffer, RomChoice,
+              Watching, Joined };
+enum { AllowRom = 1, AllowState = 2, CanFindRom = 4, ExtendedJoin = 8, WantsSpectator = 16,
+       CanBackBuffer = 32 };
+enum { WelcomeState = 1, WelcomeBackBuffer = 2 };
+const size_t spectatorLimit = 8;
 const char version[] = "VNK3";
 const int kailleraBytes = 16;
 
@@ -326,19 +331,45 @@ std::string Clean(const std::string& text, size_t limit) {
 KNetwork KNet;
 volatile LONG KTyping = 0;
 
+int KPacketReader::Poll(SOCKET socket, BYTE type, size_t limit) {
+    while (headerSize < sizeof(header)) {
+        int count = recv(socket, reinterpret_cast<char*>(header + headerSize), sizeof(header) - headerSize, 0);
+        if (count <= 0) return count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+        headerSize += count;
+    }
+    const size_t length = Get32(header + 1);
+    if (header[0] != type || length > limit) return -1;
+    body.resize(length);
+    while (bodySize < length) {
+        int count = recv(socket, reinterpret_cast<char*>(&body[bodySize]), static_cast<int>(length - bodySize), 0);
+        if (count <= 0) return count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+        bodySize += count;
+    }
+    return 1;
+}
+
+void KPacketReader::Reset() {
+    headerSize = bodySize = 0;
+    body.clear();
+}
+
 KSetup::KSetup() : host(false), romTransfer(false), stateTransfer(false), separateDelay(false),
+                   allowSpectators(false), allowLateJoin(false), spectate(false), backBuffer(false),
                    inputDelay(-1), players(2), maxPlayers(KMaxPlayers), port(10000) {
     memset(identity, 0, sizeof(identity));
     memset(settings, 0, sizeof(settings));
     memset(delay, 0, sizeof(delay));
 }
 
-KNetwork::KNetwork() : worker(NULL), sequence(0), self(0), cancel(0), result(0), waiting(0), active(0),
+KNetwork::KNetwork() : worker(NULL), admissionWorker(NULL), listener(INVALID_SOCKET),
+                       sequence(0), submitted(0), inputStart(0), lastFrameTime(0), frameStarted(false),
+                       self(0), cancel(0), result(0), waiting(0), waitingSpectators(0), active(0),
                        dropped(0), startRequested(0), separateDelay(0), inputDelay(-1), waitingSlot(-1),
                        windowChatReset(false), kailleraParent(NULL), kailleraNes(NULL) {
     for (int i = 0; i < 3; ++i) peers[i] = INVALID_SOCKET;
     for (int p = 0; p < 4; ++p) ping[p] = -1;
     memset(localInputs, 0, sizeof(localInputs));
+    memset(inputReady, 0, sizeof(inputReady));
     InitializeCriticalSection(&chatLock);
 }
 
@@ -363,8 +394,14 @@ void KNetwork::SetInputDelay(int delay) {
     KAtomicSet(&inputDelay, delay >= 0 && delay <= KMaxDelay ? delay : -1);
 }
 
-void KNetwork::StartHost() {
-    if (waiting >= 2) KAtomicSet(&startRequested, 1);
+void KNetwork::StartHost(KSetup* prepared) {
+    if (!CanStart() || Starting()) return;
+    // The worker reads these once it leaves the waiting loop.
+    if (prepared) {
+        memcpy(setup.settings, prepared->settings, sizeof(setup.settings));
+        setup.save.swap(prepared->save);
+    }
+    KAtomicSet(&startRequested, 1);
 }
 
 int KNetwork::Poll() {
@@ -401,6 +438,64 @@ bool KNetwork::UpdateWaitingPeer(int slot, bool separate, bool starting, int& de
     if (choice[0] > KMaxDelay && choice[0] != 255) return false;
     delay = choice[0] == 255 ? -1 : choice[0];
     return true;
+}
+
+bool KNetwork::ReadAdmission(SOCKET socket, bool running, bool full, KAdmission& admission) {
+    KBytes hello;
+    if (!Configure(socket) || !ReceivePacket(socket, Hello, hello, 70, 1500, &cancel) ||
+        hello.size() < 38) return false;
+    BYTE rejection = 0;
+    const bool extended = (hello[4] & ExtendedJoin) != 0;
+    admission.allowsState = (hello[4] & AllowState) != 0;
+    admission.spectator = (hello[4] & WantsSpectator) != 0 || (full && extended && setup.allowSpectators);
+    if (memcmp(&hello[0], version, 4) || (running && !extended)) rejection = 3;
+    else if (setup.backBuffer && !(hello[4] & CanBackBuffer)) rejection = 7;
+    else if (admission.spectator && (!extended || !setup.allowSpectators)) rejection = 5;
+    else if (full && !admission.spectator) rejection = 4;
+    else if ((running || !setup.state.empty() || (admission.spectator && setup.stateTransfer)) &&
+             !admission.allowsState) rejection = 2;
+    if (rejection) {
+        SendPacket(socket, Welcome, KBytes(1, rejection), 1500, &cancel);
+        return false;
+    }
+    admission.needsRom = memcmp(&hello[5], setup.identity, 32) != 0;
+    if (admission.needsRom && (hello[4] & CanFindRom)) {
+        KBytes offer(setup.identity, setup.identity + sizeof(setup.identity)), choice;
+        if (!SendPacket(socket, RomOffer, offer, setupTimeout, &cancel) ||
+            !ReceivePacket(socket, RomChoice, choice, 1, setupTimeout, &cancel) ||
+            choice.size() != 1 || choice[0] > 1) return false;
+        admission.needsRom = choice[0] == 0;
+    }
+    if (admission.needsRom && (!setup.romTransfer || !(hello[4] & AllowRom))) {
+        SendPacket(socket, Welcome, KBytes(1, 1), 1500, &cancel);
+        return false;
+    }
+    admission.name = Clean(std::string(reinterpret_cast<char*>(&hello[37]), hello.size() - 37), 32);
+    return true;
+}
+
+bool KNetwork::SendWelcome(const KAdmission& admission, int slot, bool running,
+                           const KBytes& save, const KBytes& state) {
+    KBytes welcome;
+    welcome.push_back(0);
+    welcome.push_back(static_cast<BYTE>(slot));
+    welcome.push_back(static_cast<BYTE>(setup.players));
+    welcome.push_back((setup.stateTransfer ? WelcomeState : 0) | (setup.backBuffer ? WelcomeBackBuffer : 0));
+    Append(welcome, setup.identity, sizeof(setup.identity));
+    Append(welcome, setup.settings, sizeof(setup.settings));
+    Append(welcome, setup.delay, sizeof(setup.delay));
+    for (int j = 0; j < setup.players; ++j) {
+        welcome.push_back(static_cast<BYTE>(names[j].size()));
+        Append(welcome, names[j].data(), names[j].size());
+    }
+    const bool extended = running || admission.spectator;
+    if (extended) Put32(welcome, sequence);
+    const KBytes noRom;
+    const SOCKET socket = admission.socket;
+    return SendPacket(socket, extended ? Joined : Welcome, welcome, setupTimeout, &cancel) &&
+           SendPacket(socket, RomImage, admission.needsRom ? setup.rom : noRom, fileTimeout, &cancel) &&
+           SendPacket(socket, Save, save, setupTimeout, &cancel) &&
+           SendPacket(socket, State, state, fileTimeout, &cancel);
 }
 
 bool KNetwork::RunHost() {
@@ -456,6 +551,17 @@ bool KNetwork::RunHost() {
             KAtomicSet(&startRequested, 0);
             --i;
         }
+        for (size_t viewer = 0; viewer < spectators.size();) {
+            char probe;
+            if (recv(spectators[viewer].socket, &probe, 1, MSG_PEEK) == SOCKET_ERROR &&
+                WSAGetLastError() == WSAEWOULDBLOCK) ++viewer;
+            else {
+                closesocket(spectators[viewer].socket);
+                spectators.erase(spectators.begin() + viewer);
+                KAtomicSet(&waitingSpectators, static_cast<LONG>(spectators.size()));
+                if (!CanStart()) KAtomicSet(&startRequested, 0);
+            }
+        }
         if (directory.value != INVALID_SOCKET &&
             (GetTickCount() - heartbeat >= 5000 || publishedPlayers != player)) {
             char command[24] = "PING\n";
@@ -467,7 +573,7 @@ bool KNetwork::RunHost() {
             heartbeat = GetTickCount();
             publishedPlayers = player;
         }
-        if (player >= 2 && startRequested) break;
+        if (CanStart() && startRequested) break;
         if (player > 1 && GetTickCount() - lastPing >= 3000) {
             for (int p = 1; p < player; ++p) {
                 int millis = MeasurePing(peers[p - 1], &cancel, 1);
@@ -486,49 +592,34 @@ bool KNetwork::RunHost() {
         }
         if (!Wait(listener.value, false, GetTickCount(), 150, &cancel) || startRequested) continue;
         Socket peer(accept(listener.value, NULL, NULL));
-        if (peer.value == INVALID_SOCKET || !Configure(peer.value)) continue;
-        KBytes hello;
-        if (!ReceivePacket(peer.value, Hello, hello, 70, 1500, &cancel) || hello.size() < 38) continue;
-        if (memcmp(&hello[0], version, 4)) {
-            SendPacket(peer.value, Welcome, KBytes(1, 3), 1500, &cancel);
-            continue;
-        }
-        if (player >= setup.maxPlayers) {
-            SendPacket(peer.value, Welcome, KBytes(1, 4), 1500, &cancel);
-            continue;
-        }
-        if (!setup.state.empty() && !(hello[4] & AllowState)) {
-            SendPacket(peer.value, Welcome, KBytes(1, 2), 1500, &cancel);
-            continue;
-        }
-        bool transfer = memcmp(&hello[5], setup.identity, 32) != 0;
-        if (transfer && (hello[4] & CanFindRom)) {
-            KBytes offer(setup.identity, setup.identity + sizeof(setup.identity)), choice;
-            if (!SendPacket(peer.value, RomOffer, offer, setupTimeout, &cancel) ||
-                !ReceivePacket(peer.value, RomChoice, choice, 1, setupTimeout, &cancel) ||
-                choice.size() != 1 || choice[0] > 1) continue;
-            transfer = choice[0] == 0;
-        }
-        if (transfer && (!setup.romTransfer || !(hello[4] & AllowRom))) {
-            SendPacket(peer.value, Welcome, KBytes(1, 1), 1500, &cancel);
+        KAdmission admission;
+        if (peer.value == INVALID_SOCKET ||
+            !ReadAdmission(peer.value, false, player >= setup.maxPlayers, admission)) continue;
+        if (admission.spectator) {
+            if (spectators.size() >= spectatorLimit) SendPacket(peer.value, Welcome, KBytes(1, 4), 1500, &cancel);
+            else if (SendPacket(peer.value, Watching, KBytes(), 1500, &cancel)) {
+                admission.socket = peer.Take();
+                spectators.push_back(admission);
+                KAtomicSet(&waitingSpectators, static_cast<LONG>(spectators.size()));
+            }
             continue;
         }
         int millis = MeasurePing(peer.value, &cancel, 3);
         if (millis < 0 || startRequested) continue;
-        needsRom[player - 1] = transfer;
-        allowsState[player - 1] = (hello[4] & AllowState) != 0;
-        names[player] = Clean(std::string(reinterpret_cast<char*>(&hello[37]), hello.size() - 37), 32);
+        needsRom[player - 1] = admission.needsRom;
+        allowsState[player - 1] = admission.allowsState;
+        names[player] = admission.name;
         peers[player - 1] = peer.Take();
         KAtomicSet(&ping[player], millis);
         KAtomicSet(&waiting, ++player);
         lastStatus = GetTickCount() - 300;
     }
     directory.Reset();
-    listener.Reset();
     if (cancel) return false;
-    setup.players = player;
+    if (setup.allowLateJoin) this->listener = listener.Take();
+    setup.players = setup.allowLateJoin ? setup.maxPlayers : player;
 
-    for (int p = 0; p < setup.players - 1; ++p) setup.stateTransfer = setup.stateTransfer && allowsState[p];
+    for (int p = 0; p < player - 1; ++p) setup.stateTransfer = setup.stateTransfer && allowsState[p];
     int maxPing = 0;
     for (int slot = 0; slot < setup.players; ++slot) {
         if (ping[slot] > maxPing) maxPing = ping[slot];
@@ -537,33 +628,28 @@ bool KNetwork::RunHost() {
     int hostDelay = static_cast<int>(inputDelay);
     for (int pindex = 0; pindex < setup.players; ++pindex) {
         int manual = hostDelay;
-        if (pindex > 0) {
+        if (pindex > 0 && pindex < player) {
             int guestDelay;
             if (!UpdateWaitingPeer(pindex, separate, true, guestDelay)) return false;
             if (separate) manual = guestDelay;
         }
-        setup.delay[pindex] = manual >= 0 ? static_cast<BYTE>(manual) :
+        setup.delay[pindex] = manual >= 0 ? static_cast<BYTE>(manual) : setup.backBuffer ? 0 :
             AutomaticDelay(separate ? static_cast<int>(ping[pindex]) : maxPing, setup.settings[3] != 0);
+        firstInput[pindex] = setup.delay[pindex];
     }
 
-    for (int i = 0; i < setup.players - 1; ++i) {
-        KBytes welcome;
-        welcome.push_back(0);
-        welcome.push_back(static_cast<BYTE>(i + 1));
-        welcome.push_back(static_cast<BYTE>(setup.players));
-        welcome.push_back(setup.stateTransfer ? 1 : 0);
-        Append(welcome, setup.identity, sizeof(setup.identity));
-        Append(welcome, setup.settings, sizeof(setup.settings));
-        Append(welcome, setup.delay, sizeof(setup.delay));
-        for (int j = 0; j < setup.players; ++j) {
-            welcome.push_back(static_cast<BYTE>(names[j].size()));
-            Append(welcome, names[j].data(), names[j].size());
+    for (int i = 0; i < player - 1; ++i) {
+        KAdmission admission;
+        admission.socket = peers[i];
+        admission.needsRom = needsRom[i];
+        if (!SendWelcome(admission, i + 1, false, setup.save, setup.state)) return false;
+    }
+    for (size_t viewer = 0; viewer < spectators.size();) {
+        if (SendWelcome(spectators[viewer], KMaxPlayers, false, setup.save, setup.state)) ++viewer;
+        else {
+            closesocket(spectators[viewer].socket);
+            spectators.erase(spectators.begin() + viewer);
         }
-        KBytes noRom;
-        if (!SendPacket(peers[i], Welcome, welcome, setupTimeout, &cancel) ||
-            !SendPacket(peers[i], RomImage, needsRom[i] ? setup.rom : noRom, fileTimeout, &cancel) ||
-            !SendPacket(peers[i], Save, setup.save, setupTimeout, &cancel) ||
-            !SendPacket(peers[i], State, setup.state, fileTimeout, &cancel)) return false;
     }
     return true;
 }
@@ -576,7 +662,8 @@ bool KNetwork::RunClient() {
     if (host.value == INVALID_SOCKET) { error = "Could not connect to the game host."; return false; }
     KBytes hello;
     Append(hello, version, 4);
-    hello.push_back((setup.romTransfer ? AllowRom : 0) | (setup.stateTransfer ? AllowState : 0) | CanFindRom);
+    hello.push_back((setup.romTransfer ? AllowRom : 0) | (setup.stateTransfer ? AllowState : 0) |
+                    (setup.spectate ? WantsSpectator : 0) | CanFindRom | ExtendedJoin | CanBackBuffer);
     Append(hello, setup.identity, sizeof(setup.identity));
     std::string nick = Clean(setup.nick, 32);
     if (nick.empty()) nick = "Player";
@@ -586,7 +673,7 @@ bool KNetwork::RunClient() {
     BYTE kind;
     KBytes offeredIdentity;
     do {
-        if (!ReceivePacket(host.value, 0, welcome, 180, 30 * 60 * 1000, &cancel, &kind)) return false;
+        if (!ReceivePacket(host.value, 0, welcome, 45 + 4 * 33 + 4, 30 * 60 * 1000, &cancel, &kind)) return false;
         if (kind == Probe && (welcome.size() != 1 || !SendPacket(host.value, Probe, welcome, setupTimeout, &cancel))) return false;
         if (kind == RomOffer) {
             if (!offeredIdentity.empty() || welcome.size() != sizeof(setup.identity)) return false;
@@ -609,20 +696,31 @@ bool KNetwork::RunClient() {
             KBytes choice(1, static_cast<BYTE>(inputDelay));
             if (!SendPacket(host.value, Waiting, choice, setupTimeout, &cancel)) return false;
         }
-    } while (kind == Probe || kind == Waiting || kind == RomOffer);
-    if (kind != Welcome || welcome.empty()) return false;
+        if (kind == Watching) {
+            if (!welcome.empty()) return false;
+            KAtomicSet(&waitingSlot, KMaxPlayers);
+        }
+    } while (kind == Probe || kind == Waiting || kind == RomOffer || kind == Watching);
+    if ((kind != Welcome && kind != Joined) || welcome.empty()) return false;
     if (welcome[0]) {
         if (welcome[0] == 1) error = "No matching ROM. Open it or allow ROM transfer on both sides.";
         else if (welcome[0] == 2) error = "The host requires state transfer. Enable it to join.";
         else if (welcome[0] == 4) error = "The host's waiting game is full.";
+        else if (welcome[0] == 5) error = "The host has disabled spectators.";
+        else if (welcome[0] == 6) error = "The running game has no room for another connection.";
+        else if (welcome[0] == 7) error = "Update VirtuaNES-K to join a Back Buffer game.";
         else error = "Use the same VirtuaNES-K version as the host.";
         return false;
     }
-    if (welcome.size() < 45 || welcome[2] < 2 || welcome[2] > 4 || !welcome[1] || welcome[1] >= welcome[2]) return false;
+    if (welcome.size() < 45 || welcome[2] < 1 || welcome[2] > KMaxPlayers || !welcome[1] ||
+        (welcome[1] >= welcome[2] && (kind != Joined || welcome[1] != KMaxPlayers)) ||
+        (setup.spectate && welcome[1] != KMaxPlayers)) return false;
     if (!offeredIdentity.empty() && memcmp(&welcome[4], &offeredIdentity[0], sizeof(setup.identity))) return false;
     self = welcome[1];
     setup.players = welcome[2];
-    setup.stateTransfer = setup.stateTransfer && welcome[3] != 0;
+    const bool acceptsSnapshot = setup.stateTransfer;
+    setup.stateTransfer = acceptsSnapshot && (welcome[3] & WelcomeState) != 0;
+    setup.backBuffer = (welcome[3] & WelcomeBackBuffer) != 0;
     memcpy(setup.identity, &welcome[4], sizeof(setup.identity));
     memcpy(setup.settings, &welcome[36], sizeof(setup.settings));
     memcpy(setup.delay, &welcome[41], sizeof(setup.delay));
@@ -635,56 +733,130 @@ bool KNetwork::RunClient() {
         names[i] = Clean(std::string(reinterpret_cast<const char*>(&welcome[0] + position), length), 32);
         position += length;
     }
+    if (kind == Joined) {
+        if (welcome.size() - position != 4) return false;
+        sequence = Get32(&welcome[position]);
+        position += 4;
+    }
     setup.rom.clear();
     if (position != welcome.size() ||
         !ReceivePacket(host.value, RomImage, setup.rom, setup.romTransfer && setup.localRom.empty() ? romLimit : 0, fileTimeout, &cancel) ||
         !ReceivePacket(host.value, Save, setup.save, saveLimit, fileTimeout, &cancel) ||
-        !ReceivePacket(host.value, State, setup.state, setup.stateTransfer ? stateLimit : 0, fileTimeout, &cancel)) return false;
+        !ReceivePacket(host.value, State, setup.state, (kind == Joined ? acceptsSnapshot : setup.stateTransfer) ? stateLimit : 0,
+                       fileTimeout, &cancel)) return false;
     peers[0] = host.Take();
     return true;
 }
 
-bool KNetwork::Exchange(BYTE input, KFrame& frame, const KBytes& state) {
-    if (cancel) return false;
-    if (IsKaillera()) return ExchangeKaillera(input, frame, state);
+unsigned __stdcall KNetwork::AdmissionThread(void* context) {
+    KNetwork& net = *static_cast<KNetwork*>(context);
+    while (!net.cancel) {
+        if (!Wait(net.listener, false, GetTickCount(), 150, &net.cancel)) continue;
+        Socket socket(accept(net.listener, NULL, NULL));
+        KAdmission admission;
+        if (socket.value == INVALID_SOCKET || !net.ReadAdmission(socket.value, true, false, admission)) continue;
+        bool queued = false;
+        EnterCriticalSection(&net.chatLock);
+        if (net.pendingAdmission.socket == INVALID_SOCKET) {
+            net.pendingAdmission = admission;
+            net.pendingAdmission.socket = socket.Take();
+            queued = true;
+        }
+        LeaveCriticalSection(&net.chatLock);
+        if (!queued) SendPacket(socket.value, Welcome, KBytes(1, 6), 1500, &net.cancel);
+    }
+    return 0;
+}
+
+void KNetwork::AdmitRunningPeer(NES* nes, const KBytes& state) {
+    KAdmission admission;
+    EnterCriticalSection(&chatLock);
+    if (pendingAdmission.socket != INVALID_SOCKET) {
+        admission = pendingAdmission;
+        pendingAdmission.socket = INVALID_SOCKET;
+    }
+    LeaveCriticalSection(&chatLock);
+    if (admission.socket == INVALID_SOCKET) return;
+    Socket socket(admission.socket);
+    int slot = 1;
+    while (slot < setup.players && peers[slot - 1] != INVALID_SOCKET) ++slot;
+    if (slot == setup.players && setup.allowSpectators) admission.spectator = true;
+    if (admission.spectator) slot = KMaxPlayers;
+    if ((admission.spectator && spectators.size() == spectatorLimit) ||
+        (!admission.spectator && slot == setup.players)) {
+        SendPacket(socket.value, Welcome, KBytes(1, 6), 1500, &cancel);
+        return;
+    }
+    KBytes snapshot, save;
+    if (state.empty() && !KCaptureState(nes, snapshot)) return;
+    KCaptureSave(nes, save);
+    if (!admission.spectator) names[slot] = admission.name;
+    if (!SendWelcome(admission, slot, true, save, state.empty() ? snapshot : state)) {
+        if (!admission.spectator) names[slot].erase();
+        return;
+    }
+    if (admission.spectator) {
+        spectators.push_back(admission);
+        socket.Take();
+    } else {
+        firstInput[slot] = sequence + setup.delay[slot];
+        peers[slot - 1] = socket.Take();
+    }
+}
+
+std::string KNetwork::TakeOutgoing() {
     std::string message;
     EnterCriticalSection(&chatLock);
     if (!outgoing.empty()) { message.swap(outgoing.front()); outgoing.erase(outgoing.begin()); }
     LeaveCriticalSection(&chatLock);
-    KBytes packet;
-    if (!Host()) {
-        Put32(packet, sequence + setup.delay[self]);
-        packet.push_back(input);
-        Append(packet, message.data(), message.size());
-        if (!SendPacket(peers[0], Input, packet, frameTimeout, &cancel) ||
-            !ReceivePacket(peers[0], Frame, packet, stateLimit + 900, fileTimeout, &cancel) ||
-            packet.size() < 12 || Get32(&packet[0]) != sequence++) return false;
-        frame.pads = Get32(&packet[4]);
-        DWORD length = Get32(&packet[8]);
-        if (length > stateLimit || length > packet.size() - 12 || (length && !setup.stateTransfer)) return false;
-        frame.state.assign(packet.begin() + 12, packet.begin() + 12 + length);
-        for (size_t pos = 12 + length; pos < packet.size();) {
-            size_t chars = packet[pos++];
-            if (chars > packet.size() - pos || frame.chat.size() == 4) return false;
-            frame.chat.push_back(Clean(std::string(reinterpret_cast<const char*>(&packet[0] + pos), chars), 200));
-            pos += chars;
-        }
-        return true;
-    }
+    return message;
+}
 
-    localInputs[(sequence + setup.delay[0]) % (KMaxDelay + 1)] = input;
-    frame.pads = sequence >= setup.delay[0] ? localInputs[sequence % (KMaxDelay + 1)] : 0;
-    if (!message.empty()) frame.chat.push_back(names[0] + ": " + message);
-    for (int i = 1; i < setup.players; ++i) {
-        if (sequence < setup.delay[i]) continue;
-        if (!ReceivePacket(peers[i - 1], Input, packet, 5 + chatLimit, frameTimeout, &cancel) ||
-            packet.size() < 5 || Get32(&packet[0]) != sequence) return false;
-        frame.pads |= static_cast<DWORD>(packet[4]) << (i * 8);
-        message = Clean(std::string(reinterpret_cast<const char*>(&packet[0] + 5), packet.size() - 5), chatLimit);
-        if (!message.empty()) frame.chat.push_back(names[i] + ": " + message);
+bool KNetwork::SendInput(unsigned long tick, BYTE input, const std::string& message) {
+    KBytes packet;
+    Put32(packet, tick);
+    packet.push_back(input);
+    Append(packet, message.data(), message.size());
+    return SendPacket(peers[0], Input, packet, frameTimeout, &cancel);
+}
+
+bool KNetwork::ReadFrame(const KBytes& packet, KFrame& frame) {
+    if (packet.size() < 12 || Get32(&packet[0]) != sequence) return false;
+    frame.pads = Get32(&packet[4]);
+    DWORD length = Get32(&packet[8]);
+    if (length > stateLimit || length > packet.size() - 12 || (length && !setup.stateTransfer)) return false;
+    frame.state.assign(packet.begin() + 12, packet.begin() + 12 + length);
+    for (size_t pos = 12 + length; pos < packet.size();) {
+        size_t chars = packet[pos++];
+        if (chars > packet.size() - pos || frame.chat.size() == KMaxPlayers) return false;
+        frame.chat.push_back(Clean(std::string(reinterpret_cast<const char*>(&packet[0] + pos), chars), 200));
+        pos += chars;
     }
+    ++sequence;
+    return true;
+}
+
+void KNetwork::AddChat(KFrame& frame, int player, const std::string& message) {
+    if (message.empty()) return;
+    frame.chat.push_back(names[player] + ": " + message);
+    KBridgeSend(KBridgeHost, names[player].c_str(), message, player != 0);
+}
+
+bool KNetwork::DropPlayer(int slot) {
+    if (!setup.allowLateJoin || cancel) return false;
+    closesocket(peers[slot - 1]);
+    peers[slot - 1] = INVALID_SOCKET;
+    inputReaders[slot - 1].Reset();
+    names[slot].erase();
+    return true;
+}
+
+bool KNetwork::SendFrame(KFrame& frame, const KBytes& state) {
+    std::string message;
+    if (frame.chat.size() < KMaxPlayers && KBridgeReceive(KBridgeHost, message))
+        frame.chat.push_back(message);
     frame.state = state;
-    packet.clear();
+    KBytes packet;
     Put32(packet, sequence++);
     Put32(packet, frame.pads);
     Put32(packet, static_cast<DWORD>(state.size()));
@@ -694,13 +866,134 @@ bool KNetwork::Exchange(BYTE input, KFrame& frame, const KBytes& state) {
         Append(packet, frame.chat[chat].data(), frame.chat[chat].size());
     }
     for (int p = 0; p < setup.players - 1; ++p) {
-        if (!SendPacket(peers[p], Frame, packet, state.empty() ? frameTimeout : fileTimeout, &cancel)) return false;
+        if (peers[p] == INVALID_SOCKET) continue;
+        if (!SendPacket(peers[p], Frame, packet, state.empty() ? frameTimeout : fileTimeout, &cancel) &&
+            !DropPlayer(p + 1)) return false;
+    }
+    for (size_t index = 0; index < spectators.size();) {
+        KAdmission& viewer = spectators[index];
+        if (viewer.offset) {
+            viewer.output.erase(viewer.output.begin(), viewer.output.begin() + viewer.offset);
+            viewer.offset = 0;
+        }
+        // A slow viewer is dropped instead of holding up controller frames.
+        if (viewer.output.size() < stateLimit * 2) {
+            viewer.output.push_back(Frame);
+            Put32(viewer.output, static_cast<DWORD>(packet.size()));
+            Append(viewer.output, &packet[0], packet.size());
+            int sent = send(viewer.socket, reinterpret_cast<const char*>(&viewer.output[0]),
+                            static_cast<int>(viewer.output.size()), 0);
+            if (sent > 0 || (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)) {
+                if (sent > 0) viewer.offset = sent;
+                ++index;
+                continue;
+            }
+        }
+        closesocket(viewer.socket);
+        spectators.erase(spectators.begin() + index);
     }
     return true;
 }
 
+bool KNetwork::Exchange(BYTE input, KFrame& frame, const KBytes& state, NES* nes) {
+    if (cancel) return false;
+    if (IsKaillera()) return ExchangeKaillera(input, frame, state);
+    const std::string message = TakeOutgoing();
+    KBytes packet;
+    if (!Host()) {
+        return (Spectating() || SendInput(sequence + setup.delay[self], input, message)) &&
+               ReceivePacket(peers[0], Frame, packet, stateLimit + 900, fileTimeout, &cancel) &&
+               ReadFrame(packet, frame);
+    }
+
+    if (admissionWorker) AdmitRunningPeer(nes, state);
+    localInputs[(sequence + setup.delay[0]) % sizeof(localInputs)] = input;
+    frame.pads = sequence >= setup.delay[0] ? localInputs[sequence % sizeof(localInputs)] : 0;
+    AddChat(frame, 0, message);
+    for (int slot = 1; slot < setup.players; ++slot) {
+        if (peers[slot - 1] == INVALID_SOCKET || sequence < firstInput[slot]) continue;
+        if (!ReceivePacket(peers[slot - 1], Input, packet, 5 + chatLimit, frameTimeout, &cancel) ||
+            packet.size() < 5 || Get32(&packet[0]) != sequence) {
+            if (!DropPlayer(slot)) return false;
+            continue;
+        }
+        frame.pads |= static_cast<DWORD>(packet[4]) << (slot * 8);
+        AddChat(frame, slot, Clean(std::string(reinterpret_cast<const char*>(&packet[0] + 5), packet.size() - 5), chatLimit));
+    }
+    return SendFrame(frame, state);
+}
+
+bool KNetwork::SubmitInput(BYTE input) {
+    if (cancel) return false;
+    if (PendingFrames() >= KBackBufferFrames) return true;
+    if (!PendingFrames()) lastFrameTime = GetTickCount();
+
+    const unsigned long tick = submitted + setup.delay[self];
+    const std::string message = TakeOutgoing();
+    if (!Host() && !SendInput(tick, input, message)) return false;
+    if (Host()) localChat[submitted % KBackBufferFrames] = message;
+    localInputs[tick % sizeof(localInputs)] = input;
+    ++submitted;
+    return true;
+}
+
+DWORD KNetwork::PredictPads(DWORD lastPads, unsigned long offset) const {
+    const unsigned long tick = sequence + offset;
+    const BYTE input = static_cast<LONG>(tick - inputStart) >= 0 ? localInputs[tick % sizeof(localInputs)] : 0;
+    const int shift = self * 8;
+    return (lastPads & ~(0xffUL << shift)) | (static_cast<DWORD>(input) << shift);
+}
+
+int KNetwork::PollFrame(KFrame& frame, const KBytes& state, NES* nes) {
+    if (cancel) return -1;
+    if (!PendingFrames()) return 0;
+    const DWORD elapsed = GetTickCount() - lastFrameTime;
+    if (!Host()) {
+        const int ready = frameReader.Poll(peers[0], Frame, stateLimit + 900);
+        const DWORD timeout = frameReader.body.size() > 900 ? fileTimeout : frameTimeout;
+        if (ready <= 0) return ready < 0 || elapsed >= timeout ? -1 : 0;
+        if (!ReadFrame(frameReader.body, frame)) return -1;
+        frameReader.Reset();
+        lastFrameTime = GetTickCount();
+        return 1;
+    }
+
+    if (!frameStarted) {
+        if (admissionWorker) AdmitRunningPeer(nes, state);
+        frameStarted = true;
+    }
+    bool waitingForInput = false;
+    for (int slot = 1; slot < setup.players; ++slot) {
+        KPacketReader& reader = inputReaders[slot - 1];
+        if (inputReady[slot - 1] || peers[slot - 1] == INVALID_SOCKET ||
+            static_cast<LONG>(sequence - firstInput[slot]) < 0) continue;
+        const int ready = reader.Poll(peers[slot - 1], Input, 5 + chatLimit);
+        if (ready > 0 && reader.body.size() >= 5 && Get32(&reader.body[0]) == sequence)
+            inputReady[slot - 1] = true;
+        else if (ready == 0 && elapsed < frameTimeout)
+            waitingForInput = true;
+        else if (!DropPlayer(slot)) return -1;
+    }
+    if (waitingForInput) return 0;
+
+    frame.pads = PredictPads(0, 0);
+    AddChat(frame, 0, localChat[sequence % KBackBufferFrames]);
+    for (int player = 1; player < setup.players; ++player) {
+        if (!inputReady[player - 1]) continue;
+        KPacketReader& reader = inputReaders[player - 1];
+        const KBytes& packet = reader.body;
+        frame.pads |= static_cast<DWORD>(packet[4]) << (player * 8);
+        AddChat(frame, player, Clean(std::string(reinterpret_cast<const char*>(&packet[0] + 5), packet.size() - 5), chatLimit));
+        reader.Reset();
+        inputReady[player - 1] = false;
+    }
+    frameStarted = false;
+    if (!SendFrame(frame, state)) return -1;
+    lastFrameTime = GetTickCount();
+    return 1;
+}
 void KNetwork::Chat(const char* text) {
-    if (!Connected()) return;
+    if (!Connected() || (!IsKaillera() && Spectating())) return;
     std::string clean = Clean(text, chatLimit);
     EnterCriticalSection(&chatLock);
     if (!clean.empty() && outgoing.size() < 16) outgoing.push_back(clean);
@@ -779,12 +1072,30 @@ void KNetwork::Close() {
         CloseHandle(worker);
         worker = NULL;
     }
+    if (admissionWorker) {
+        WaitForSingleObject(admissionWorker, INFINITE);
+        CloseHandle(admissionWorker);
+        admissionWorker = NULL;
+    }
+    if (listener != INVALID_SOCKET) closesocket(listener);
+    listener = INVALID_SOCKET;
+    if (pendingAdmission.socket != INVALID_SOCKET) closesocket(pendingAdmission.socket);
+    pendingAdmission.socket = INVALID_SOCKET;
+    for (size_t j = 0; j < spectators.size(); ++j) closesocket(spectators[j].socket);
+    spectators.clear();
+    KAtomicSet(&waitingSpectators, 0);
     if (previous == 2 && api.end) api.end();
     for (int i = 0; i < 3; ++i) {
         if (peers[i] != INVALID_SOCKET) closesocket(peers[i]);
         peers[i] = INVALID_SOCKET;
     }
     sequence = 0;
+    submitted = inputStart = 0;
+    frameStarted = false;
+    frameReader.Reset();
+    for (int p = 0; p < 3; ++p) inputReaders[p].Reset();
+    for (int frame = 0; frame < KBackBufferFrames; ++frame) localChat[frame].erase();
+    memset(inputReady, 0, sizeof(inputReady));
     memset(localInputs, 0, sizeof(localInputs));
     EnterCriticalSection(&chatLock);
     outgoing.clear();
@@ -818,9 +1129,16 @@ bool KNetwork::Activate(NES* nes) {
         nes->SetNetDeterministic(FALSE);
         return false;
     }
-    setup.rom.clear();
+    if (!Host() || !setup.allowLateJoin) setup.rom.clear();
     setup.save.clear();
     setup.state.clear();
+    submitted = sequence;
+    if (!Spectating()) inputStart = sequence + setup.delay[self];
+    if (listener != INVALID_SOCKET) {
+        unsigned id;
+        admissionWorker = reinterpret_cast<HANDLE>(_beginthreadex(NULL, 0, AdmissionThread, this, 0, &id));
+        if (!admissionWorker) return false;
+    }
     KAtomicSet(&active, kailleraNes ? 2 : 1);
     return true;
 }

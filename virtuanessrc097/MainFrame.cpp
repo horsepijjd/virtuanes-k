@@ -26,6 +26,7 @@ using namespace std;
 
 #include "NetPlay.h"
 #include "KDialogs.h"
+#include "KBridge.h"
 
 #include "AboutDlg.h"
 #include "EmulatorDlg.h"
@@ -127,6 +128,7 @@ WND_ON_COMMAND( ID_NETPLAY_DISCONNECT, OnNetPlayDisconnect )
 WND_ON_COMMAND( ID_NETPLAY_CHAT, OnNetPlayChat )
 WND_ON_COMMAND(ID_K_MOVIES, OnKMovieCfg)
 WND_ON_COMMAND(ID_K_CHAT_WINDOW, OnKChatWindow)
+WND_ON_COMMAND(ID_K_BRIDGE, OnKBridgeConfig)
 WND_ON_COMMAND(ID_K_KAILLERA, OnKaillera)
 
 WND_ON_COMMAND( ID_CFG_EMULATOR, OnEmulatorCfg )
@@ -411,6 +413,7 @@ WNDMSG	CMainFrame::OnCreate( WNDMSGPARAM )
 	m_bKeyChecking = FALSE;
 	m_LastMovedTime = 0;
 
+	KBridgeStart();
 	m_uTimerID = ::SetTimer( m_hWnd, 0x0001, 1000, NULL );
 //	m_uKeyTimerID = ::SetTimer( m_hWnd, 0x0100, 30, NULL );	// 30ms
 
@@ -450,6 +453,7 @@ WNDMSG	CMainFrame::OnClose( WNDMSGPARAM )
 	// ネットプレイ
 
 	Emu.Stop();
+	KBridgeStop();
 	NetPlay.Release();
 	DELETEPTR( Nes );
 
@@ -887,6 +891,10 @@ WNDMSG	CMainFrame::OnTimer( WNDMSGPARAM )
 //	DEBUGOUT( "CMainFrame::OnTimer bCursor=%s bForcus=%s\n", m_bCursor?"TRUE":"FALSE", m_bForcus?"TRUE":"FALSE" );
 
 	if( wParam == 0x0001 ) {
+		UpdateBridgeMode();
+		std::string line;
+		for (int i = 0; i < 32 && KBridgeReceive(KBridgeOffline, line); ++i)
+			ShowOfflineChatLine(line);
 	// マウスカーソル用タイマー
 		RECT	rc;
 		POINT	pt;
@@ -917,7 +925,9 @@ WNDMSG	CMainFrame::OnCopyData( WNDMSGPARAM )
 
 	COPYDATASTRUCT* pcds = (COPYDATASTRUCT*)lParam;
 
-	OnEmulationStart( (LPSTR)pcds->lpData, FALSE );
+	if (pcds && pcds->lpData && pcds->cbData &&
+	    static_cast<const char*>(pcds->lpData)[pcds->cbData - 1] == 0)
+		OnCommandLine(hWnd, 0, reinterpret_cast<LPARAM>(pcds->lpData), hResult);
 
 	return	TRUE;
 }
@@ -991,6 +1001,7 @@ WNDCMD	CMainFrame::OnAbout( WNDCMDPARAM )
 
 WNDCMD	CMainFrame::OnFileOpen( WNDCMDPARAM )
 {
+	if (KNet.Connected() && KNet.Spectating()) return;
 //	DEBUGOUT( "CMainFrame::OnFileOpen\n" );
 
 	if( Emu.IsRunning() ) {
@@ -1083,6 +1094,26 @@ WNDCMD	CMainFrame::OnFileClose( WNDCMDPARAM )
 
 WNDMSG	CMainFrame::OnCommandLine( WNDMSGPARAM )
 {
+	const char* argument = reinterpret_cast<const char*>(lParam);
+	static const char scheme[] = "virtuanes://";
+	if (argument && !_strnicmp(argument, scheme, sizeof(scheme) - 1)) {
+		std::string endpoint = argument + sizeof(scheme) - 1;
+		if (!endpoint.empty() && endpoint[endpoint.size() - 1] == '/') endpoint.erase(endpoint.size() - 1);
+		const size_t colon = endpoint.find(':');
+		if (colon == std::string::npos || colon == 0 || colon > 253 || endpoint.size() - colon > 6 ||
+		    endpoint.substr(0, colon).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos ||
+		    endpoint.find_first_not_of("0123456789", colon + 1) != std::string::npos) {
+			MessageBox(m_hWnd, "Use a VirtuaNES link with a host and port.", "VirtuaNES-K", MB_OK);
+			return TRUE;
+		}
+		const int port = atoi(endpoint.c_str() + colon + 1);
+		if (port < 1024 || port > 65535) {
+			MessageBox(m_hWnd, "Use a VirtuaNES port between 1024 and 65535.", "VirtuaNES-K", MB_OK);
+			return TRUE;
+		}
+		OpenNetPlay(endpoint.c_str());
+		return TRUE;
+	}
 	OnEmulationStart( (LPSTR)lParam, FALSE );
 
 	return	TRUE;
@@ -1284,6 +1315,7 @@ DEBUGOUT( "ムービーファイル CHK=%d\n", ret );
 
 void	CMainFrame::OnEmulationStart( LPCSTR szFile, BOOL bChecked )
 {
+	if (KNet.Connected() && KNet.Spectating()) return;
 	// サーチダイアログ終了
 	m_SearchDlg.Destroy();
 
@@ -1556,6 +1588,11 @@ bool LoadReceivedRom(NES* nes, const KSetup& setup, std::string& path) {
 
 WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 {
+	OpenNetPlay(NULL);
+}
+
+void CMainFrame::OpenNetPlay(const char* joinAddress)
+{
 	if (NetPlay.IsConnect() || KNet.KailleraOpen() || !NetPlay.IsNetPlay() ||
 	    (Nes && (Nes->IsMoviePlay() || (Nes->IsMovieRec() && !Nes->IsAutoMovie())))) return;
 	if (Nes && Nes->HasEnabledCheats()) {
@@ -1564,25 +1601,24 @@ WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 	}
 	Emu.Pause();
 	if (!m_bMenu) OnFullScreenGDI(TRUE);
-	INT_PTR selection = KNetDialog(m_hWnd, Nes);
+	INT_PTR selection = KNetDialog(m_hWnd, Nes, joinAddress);
 	if (selection == KDialogLegacy) {
 		Emu.Resume();
-		OnNetPlayConnectLegacy(hWnd, uID);
+		OnNetPlayConnectLegacy(m_hWnd, ID_NETPLAY_CONNECT);
 		return;
 	}
 	if (selection == IDOK) {
 		std::string path;
 		bool ok = true;
-		if (!KNet.Result().host) {
-			ok = LoadReceivedRom(Nes, KNet.Result(), path);
-			if (ok && !path.empty()) {
-				OnEmulationStart(path.c_str(), TRUE);
-				ok = Emu.IsRunning() && Nes && path == Nes->rom->GetFullPathName();
-				if (ok) {
-					Emu.Pause();
-					KSetup loaded;
-					ok = KReadRom(Nes, loaded) && !memcmp(loaded.identity, KNet.Result().identity, sizeof(loaded.identity));
-				}
+		if (KNet.Result().host) path = KNet.Result().localRom;
+		else ok = LoadReceivedRom(Nes, KNet.Result(), path);
+		if (ok && !path.empty()) {
+			OnEmulationStart(path.c_str(), TRUE);
+			ok = Emu.IsRunning() && Nes && path == Nes->rom->GetFullPathName();
+			if (ok) {
+				Emu.Pause();
+				KSetup loaded;
+				ok = KReadRom(Nes, loaded) && !memcmp(loaded.identity, KNet.Result().identity, sizeof(loaded.identity));
 			}
 		}
 		if (ok) {
@@ -1592,6 +1628,7 @@ WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 		if (ok) {
 			m_SearchDlg.Destroy();
 			m_DatachBarcodeDlg.Destroy();
+			UpdateBridgeMode();
 			Emu.Event(CEmuThread::EV_KNET_START);
 		} else {
 			KNet.Close();
@@ -1653,11 +1690,36 @@ WNDMSG CMainFrame::OnKKailleraStart(WNDMSGPARAM)
 	return TRUE;
 }
 
+void CMainFrame::UpdateBridgeMode()
+{
+	if (KNet.Connected())
+		KBridgeSetMode(KNet.Host() && !KNet.IsKaillera() ? KBridgeHost : KBridgeSuspended);
+	else
+		KBridgeSetMode(NetPlay.IsConnect() || KNet.KailleraOpen() || KNet.Ready() ? KBridgeSuspended : KBridgeOffline);
+}
+
+WNDCMD CMainFrame::OnKBridgeConfig(WNDCMDPARAM)
+{
+	UpdateBridgeMode();
+	if (KBridgeDialog(m_hWnd) && m_ChatDlg.IsNative()) {
+		if (CanOpenKChatWindow()) PrepareKChatWindow();
+		else m_ChatDlg.Destroy();
+	}
+}
+
+void CMainFrame::ShowOfflineChatLine(const std::string& line)
+{
+	if (Nes && Emu.IsRunning() && Config.movie.bRecordChat && Nes->IsMovieRec())
+		KNet.RecordChat(line);
+	else
+		KNet.QueueWindowChat(line);
+}
+
 bool CMainFrame::CanOpenKChatWindow()
 {
 	if (KNet.Connected()) return !KNet.IsKaillera();
-	return !NetPlay.IsConnect() && Emu.IsRunning() && Nes &&
-	       (Nes->IsMoviePlay() || (Config.movie.bRecordChat && Nes->IsMovieRec()));
+	return !NetPlay.IsConnect() && (KBridgeEnabled(KBridgeOffline) ||
+	       (Emu.IsRunning() && Nes && (Nes->IsMoviePlay() || (Config.movie.bRecordChat && Nes->IsMovieRec()))));
 }
 
 bool CMainFrame::PrepareKChatWindow()
@@ -1666,7 +1728,9 @@ bool CMainFrame::PrepareKChatWindow()
 		m_ChatDlg.Destroy();
 		if (!m_ChatDlg.Create(m_hWnd, true)) return false;
 	}
-	SetWindowText(m_ChatDlg.m_hWnd, KNet.Connected() ? "Netplay chat" : "Movie chat");
+	const char* title = KNet.Connected() ? (KNet.Spectating() ? "Spectator chat" : "Netplay chat") :
+		KBridgeEnabled(KBridgeOffline) ? "Matterbridge chat" : "Movie chat";
+	SetWindowText(m_ChatDlg.m_hWnd, title);
 	m_ChatDlg.SetWritable(CanComposeChat());
 	return true;
 }
@@ -1707,7 +1771,12 @@ void CMainFrame::SendKChat(const char* text)
 {
 	if (!text || !*text || !CanComposeChat()) return;
 	if (KNet.Connected()) KNet.Chat(text);
-	else KNet.RecordChat(text);
+	else if (KBridgeEnabled(KBridgeOffline)) {
+		if (KBridgeSend(KBridgeOffline, NULL, text))
+			ShowOfflineChatLine(KBridgeOfflineName() + ": " + text);
+		else
+			KNet.QueueWindowChat("[MB] Could not queue message.");
+	} else KNet.RecordChat(text);
 }
 
 WNDMSG CMainFrame::OnKChatSend(WNDMSGPARAM)
@@ -1718,8 +1787,11 @@ WNDMSG CMainFrame::OnKChatSend(WNDMSGPARAM)
 
 bool CMainFrame::CanComposeChat()
 {
-	return Emu.IsRunning() && Nes && (KNet.Connected() ||
-	       (!NetPlay.IsConnect() && Config.movie.bRecordChat && Nes->IsMovieRec()));
+	if (KNet.Connected() && !KNet.IsKaillera() && KNet.Spectating()) return false;
+	return (!KNet.Connected() && !NetPlay.IsConnect() && !KNet.KailleraOpen() &&
+	        KBridgeEnabled(KBridgeOffline)) ||
+	       (Emu.IsRunning() && Nes && (KNet.Connected() ||
+	        (!NetPlay.IsConnect() && Config.movie.bRecordChat && Nes->IsMovieRec())));
 }
 
 WNDMSG CMainFrame::OnKChatChar(WNDMSGPARAM)
@@ -1760,6 +1832,10 @@ WNDCMD	CMainFrame::OnNetPlayChat( WNDCMDPARAM )
 {
 	DEBUGOUT( "CMainFrame::OnNetPlayChat\n" );
 	if (CanComposeChat()) {
+		if (!KNet.Connected() && KBridgeEnabled(KBridgeOffline) && m_bMenu) {
+			ShowKChatWindow(true);
+			return;
+		}
 		if (KNet.Connected() && !KNet.IsKaillera() && !Config.movie.bLiveChat && Config.movie.bChatWindow) {
 			ShowKChatWindow(true);
 			return;
@@ -3060,7 +3136,17 @@ void	CMainFrame::OnUpdateMenu( HMENU hMenu, UINT uID )
 	BOOL	bEmu = Emu.IsRunning();
 	BOOL	bScn = Config.general.bScreenMode;
 
+	const bool spectator = KNet.Connected() && KNet.Spectating();
+	if (spectator && (uID == ID_OPEN || uID == ID_STATE_LOAD || uID == ID_HWRESET ||
+		uID == ID_SWRESET || (uID >= ID_QUICKLOAD_SLOT0 && uID <= ID_QUICKLOAD_SLOT9))) {
+		::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | MF_GRAYED);
+		return;
+	}
+
 	switch( uID ) {
+		case ID_OPEN:
+			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | MF_ENABLED);
+			break;
 		case	ID_CLOSE:
 		case	ID_ROMINFO:
 			::EnableMenuItem( hMenu, uID, MF_BYCOMMAND|(bEmu?MF_ENABLED:MF_GRAYED) );

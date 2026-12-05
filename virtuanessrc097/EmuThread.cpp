@@ -304,6 +304,21 @@ namespace {
 KBytes pendingState;
 bool autoMovieStopped = false;
 
+struct BackBufferVideo {
+	DWORD confirmedPads;
+	bool initialized, dirty;
+	BYTE screen[CDirectDraw::RENDER_WIDTH * CDirectDraw::RENDER_HEIGHT];
+	BYTE modes[CDirectDraw::RENDER_HEIGHT];
+	KBytes checkpoint;
+
+	void Reset() {
+		confirmedPads = 0;
+		initialized = dirty = false;
+		checkpoint.clear();
+	}
+};
+BackBufferVideo backBufferVideo;
+
 void StopAutomatic(NES* nes) {
 	if (nes && nes->IsAutoMovie()) nes->MovieStop();
 }
@@ -315,51 +330,112 @@ void EndModernNetplay(NES* nes) {
 	KNet.Close();
 	PostMessage(CApp::GetHWnd(), WM_KNET_CHAT_UPDATE, 1, 0);
 	autoMovieStopped = false;
+	backBufferVideo.Reset();
 }
+
+void PollControllers(NES* nes) {
+	DirectInput.Poll();
+	if (DirectDraw.GetZapperMode()) {
+		LONG x, y;
+		DirectDraw.GetZapperPos(x, y);
+		nes->SetZapperPos(x, y);
+	}
+	nes->pad->Sync();
+}
+
+bool ApplyModernFrame(NES* nes, const KFrame& frame) {
+	if (!frame.state.empty()) {
+		StopAutomatic(nes);
+		if (!KApplyState(nes, frame.state)) return false;
+		DirectDraw.SetMessageString("Synchronized state loaded.");
+	}
+	nes->pad->SetSyncData(frame.pads);
+	if (!autoMovieStopped) nes->AutoMovie(KNet.IsKaillera() ? 2 : 1);
+	for (size_t i = 0; i < frame.chat.size(); ++i) {
+		nes->MovieChat(frame.chat[i].c_str());
+		if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetChatString(frame.chat[i].c_str());
+		if (!KNet.IsKaillera()) KNet.QueueWindowChat(frame.chat[i]);
+	}
+	nes->Movie();
+	return true;
+}
+
+void FailModernFrame(NES* nes, const char* message) {
+	EndModernNetplay(nes);
+	DirectDraw.SetMessageString(message);
+	nes->pad->SetSyncData(0);
+}
+}
+
+BOOL CEmuThread::RunFrame(BOOL draw)
+{
+	if (!KNet.BackBuffer() || KNet.Spectating()) {
+		const BOOL drawFrame = draw || KNet.BackBuffer();
+		if (!FrameInput()) return FALSE;
+		g_nes->EmulateFrame(drawFrame);
+		return TRUE;
+	}
+
+	BackBufferVideo& video = backBufferVideo;
+	LPBYTE screen = DirectDraw.GetRenderScreen();
+	LPBYTE modes = DirectDraw.GetLineColormode();
+	if (!video.initialized) {
+		memcpy(video.screen, screen, sizeof(video.screen));
+		memcpy(video.modes, modes, sizeof(video.modes));
+		video.initialized = true;
+	}
+
+	PollControllers(g_nes);
+	const unsigned long before = KNet.PendingFrames();
+	if (!KNet.SubmitInput(KTyping ? 0 : static_cast<BYTE>(g_nes->pad->GetSyncData()))) {
+		FailModernFrame(g_nes, "Netplay disconnected.");
+		return TRUE;
+	}
+	if (KNet.PendingFrames() != before) video.dirty = true;
+
+	g_nes->ppu->SetScreenPtr(video.screen, video.modes);
+	while (KNet.PendingFrames()) {
+		KFrame frame;
+		const int ready = KNet.PollFrame(frame, pendingState, g_nes);
+		if (ready == 0) break;
+		if (ready < 0 || !ApplyModernFrame(g_nes, frame)) {
+			g_nes->ppu->SetScreenPtr(screen, modes);
+			memcpy(screen, video.screen, sizeof(video.screen));
+			memcpy(modes, video.modes, sizeof(video.modes));
+			FailModernFrame(g_nes, ready < 0 ? "Netplay disconnected." : "Netplay state rejected.");
+			return TRUE;
+		}
+		pendingState.clear();
+		video.confirmedPads = frame.pads;
+		video.dirty = true;
+		g_nes->EmulateFrame(TRUE);
+		StreamProcess(FALSE);
+	}
+	g_nes->ppu->SetScreenPtr(screen, modes);
+	if (draw && video.dirty) {
+		memcpy(screen, video.screen, sizeof(video.screen));
+		memcpy(modes, video.modes, sizeof(video.modes));
+		const unsigned long pending = KNet.PendingFrames();
+		DWORD predicted[KBackBufferFrames];
+		for (unsigned long i = 0; i < pending; ++i)
+			predicted[i] = KNet.PredictPads(video.confirmedPads, i);
+		g_nes->PreviewNetFrames(predicted, pending, video.checkpoint);
+		video.dirty = false;
+	}
+	return TRUE;
 }
 
 BOOL	CEmuThread::FrameInput()
 {
 static	CHAR	szMes[256];
 
-	DirectInput.Poll();
-	if( DirectDraw.GetZapperMode() ) {
-		LONG	x, y;
-		DirectDraw.GetZapperPos( x, y );
-		if( g_nes ) {
-			g_nes->SetZapperPos( x, y );
-		}
-	}
-	g_nes->pad->Sync();
-
+	PollControllers(g_nes);
 	if (KNet.Connected()) {
 		KFrame frame;
-		bool exchanged = KNet.Exchange(KTyping ? 0 : (BYTE)g_nes->pad->GetSyncData(), frame, pendingState);
+		bool exchanged = KNet.Exchange(KTyping ? 0 : (BYTE)g_nes->pad->GetSyncData(), frame, pendingState, g_nes);
 		pendingState.clear();
-		if (!exchanged) {
-			EndModernNetplay(g_nes);
-			DirectDraw.SetMessageString("Netplay disconnected.");
-			g_nes->pad->SetSyncData(0);
-			return TRUE;
-		}
-		if (!frame.state.empty()) {
-			StopAutomatic(g_nes);
-			if (!KApplyState(g_nes, frame.state)) {
-				EndModernNetplay(g_nes);
-				DirectDraw.SetMessageString("Netplay state rejected.");
-				g_nes->pad->SetSyncData(0);
-				return TRUE;
-			}
-			DirectDraw.SetMessageString("Synchronized state loaded.");
-		}
-		g_nes->pad->SetSyncData(frame.pads);
-		if (!autoMovieStopped) g_nes->AutoMovie(KNet.IsKaillera() ? 2 : 1);
-		for (size_t i = 0; i < frame.chat.size(); ++i) {
-			g_nes->MovieChat(frame.chat[i].c_str());
-			if (Config.movie.bLiveChat && !KTyping) DirectDraw.SetChatString(frame.chat[i].c_str());
-			if (!KNet.IsKaillera()) KNet.QueueWindowChat(frame.chat[i]);
-		}
-		g_nes->Movie();
+		if (!exchanged) FailModernFrame(g_nes, "Netplay disconnected.");
+		else if (!ApplyModernFrame(g_nes, frame)) FailModernFrame(g_nes, "Netplay state rejected.");
 	} else if( !NetPlay.IsConnect() ) {
 		if (!autoMovieStopped && !KNet.Ready()) g_nes->AutoMovie(0);
 		std::vector<std::string> chat;
@@ -600,11 +676,13 @@ INT	nNetTimeoutCount = 0;
 				case EV_KNET_START:
 					bEmuPause = bThrottle = FALSE;
 					autoMovieStopped = false;
+					backBufferVideo.Reset();
 					NetEventQueue.clear();
 					DirectSound.StreamResume();
 					if (KNet.IsKaillera()) DirectDraw.SetMessageString("Kaillera started.");
 					else {
 						sprintf(szStr, "%s. Delay: %d fr.", KNet.Result().players == 2 ? "P2P" : "Built-in server", KNet.PlayerDelay());
+						if (KNet.BackBuffer()) strcat(szStr, " Back Buffer on.");
 						DirectDraw.SetMessageString(szStr);
 					}
 					::SetEvent(g_hEventAccept);
@@ -1108,11 +1186,10 @@ INT	nNetTimeoutCount = 0;
 						for( i = 0; i < frameskipno-1; i++ ) {
 							if( !bNoFrame ) {
 								// Skip frames
-								if( !FrameInput() ) {
+								if( !RunFrame(FALSE) ) {
 									bPause = TRUE;
 									goto	_emulate_error;
 								}
-								g_nes->EmulateFrame( FALSE );
 							}
 							if( !bAddFrame ) {
 								frame_time += frame_period;
@@ -1124,11 +1201,10 @@ INT	nNetTimeoutCount = 0;
 						}
 					}
 					if( !bNoFrame ) {
-						if( !FrameInput() ) {
+						if( !RunFrame(TRUE) ) {
 							bPause = TRUE;
 							goto	_emulate_error;
 						}
-						g_nes->EmulateFrame( TRUE );
 					}
 					frame_time += frame_period;
 				} else {

@@ -42,16 +42,21 @@ DLG_ON_COMMAND( IDC_MCV_MOVIEBROWSE, OnMovieFileBrowse )
 DLG_ON_COMMAND( IDC_MCV_AVIBROWSE, OnAviFileBrowse )
 
 DLG_ON_COMMAND( IDC_MCV_VIDEOSELECT, OnVideoCompressSelect )
+DLG_ON_COMMAND( IDC_MCV_AUDIOSELECT, OnAudioCompressSelect )
+DLG_ON_COMMAND( IDC_MCV_ACM, OnAcmToggle )
+DLG_ON_COMMAND( IDC_MCV_ADVANCED, OnAdvancedOptions )
 DLG_ON_COMMAND( IDC_MCV_CONVERT, OnConvertStart )
 DLG_COMMAND_END()
 DLG_MESSAGE_END()
 
 CAviConvDlg::CAviConvDlg() :
+m_pNes(NULL),
+m_OpenDml(true),
+m_LagCorrection(CAVIWriter::DwStart),
 m_lpRender(NULL),
 m_lpLinecolor(NULL),
 m_lpScreen(NULL),
 m_lpSound(NULL),
-m_pNes(NULL),
 m_hThread(NULL)
 {
 	m_szRomFile[0] = 0;
@@ -86,6 +91,40 @@ INT	CAviConvDlg::DoModal( HWND hWndParent )
 DLGMSG	CAviConvDlg::OnInitDialog( DLGMSGPARAM )
 {
 //	DEBUGOUT( "CAviConvDlg::OnInitDialog\n" );
+
+	// Extend the language plug-in's dialog with the AVI export options.
+	RECT units = { 10, 4, 115, 12 };
+	::MapDialogRect( m_hWnd, &units );
+	RECT client, window;
+	::GetClientRect( m_hWnd, &client );
+	::GetWindowRect( m_hWnd, &window );
+	const int row = client.bottom + units.top;
+	::SetWindowPos( m_hWnd, NULL, 0, 0, window.right - window.left,
+				window.bottom - window.top + units.bottom * 2 + units.top * 3,
+				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE );
+	HFONT font = (HFONT)::SendMessage( m_hWnd, WM_GETFONT, 0, 0 );
+	HWND acm = ::CreateWindow( "BUTTON", "ACM audio compression",
+			WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+			units.left, row, units.right, units.bottom, m_hWnd,
+			(HMENU)IDC_MCV_ACM, CApp::GetInstance(), NULL );
+	::SendMessage( acm, WM_SETFONT, (WPARAM)font, FALSE );
+	HWND audioCodec = ::GetDlgItem( m_hWnd, IDC_MCV_AUDIOSELECT );
+	if (!audioCodec) {
+		audioCodec = ::CreateWindow( "BUTTON", "Select audio codec...",
+			WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, 0, 0, 0, 0, m_hWnd,
+			(HMENU)IDC_MCV_AUDIOSELECT, CApp::GetInstance(), NULL );
+	}
+	::SetWindowText( audioCodec, "Select audio codec..." );
+	::SendMessage( audioCodec, WM_SETFONT, (WPARAM)font, FALSE );
+	::SetWindowPos( audioCodec, acm, units.left + units.right, row,
+				units.right, units.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW );
+	::EnableWindow( audioCodec, FALSE );
+
+	HWND advanced = ::CreateWindow( "BUTTON", "Advanced Options...",
+			WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+			units.left + units.right, row + units.bottom + units.top, units.right, units.bottom,
+			m_hWnd, (HMENU)IDC_MCV_ADVANCED, CApp::GetInstance(), NULL );
+	::SendMessage( advanced, WM_SETFONT, (WPARAM)font, FALSE );
 
 	SetDlgItemText(m_hWnd, IDC_MCV_ROMFILE, m_szRomFile);
 	m_szMovieFile[0] = '\0';
@@ -236,6 +275,9 @@ DLGCMD	CAviConvDlg::OnMovieFileBrowse( DLGCMDPARAM )
 
 DLGCMD	CAviConvDlg::OnAviFileBrowse( DLGCMDPARAM )
 {
+	if (::IsDlgButtonChecked( m_hWnd, IDC_MCV_ACM ) == BST_CHECKED && !PrepareAudioCodec( false ))
+		return;
+
 	string	pathstr, tempstr;
 	if( Config.path.bMoviePath ) {
 		pathstr = CPathlib::CreatePath( CApp::GetModulePath(), Config.path.szMoviePath );
@@ -273,6 +315,69 @@ DLGCMD	CAviConvDlg::OnVideoCompressSelect( DLGCMDPARAM )
 	}
 
 	CTRLENABLE( IDC_MCV_CONVERT, TRUE );
+}
+
+DLGCMD	CAviConvDlg::OnAudioCompressSelect( DLGCMDPARAM )
+{
+	if (::IsDlgButtonChecked( m_hWnd, IDC_MCV_ACM ) == BST_CHECKED)
+		PrepareAudioCodec( true );
+}
+
+DLGCMD	CAviConvDlg::OnAcmToggle( DLGCMDPARAM )
+{
+	const bool enabled = ::IsDlgButtonChecked( m_hWnd, IDC_MCV_ACM ) == BST_CHECKED;
+	CTRLENABLE( IDC_MCV_AUDIOSELECT, enabled );
+}
+
+DLGCMD	CAviConvDlg::OnAdvancedOptions( DLGCMDPARAM )
+{
+	::DialogBoxParam( CApp::GetInstance(), MAKEINTRESOURCE(IDD_K_AVI_ADVANCED),
+			m_hWnd, AdvancedProc, reinterpret_cast<LPARAM>(this) );
+}
+
+KDialogResult CALLBACK CAviConvDlg::AdvancedProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam)
+{
+	if (message == WM_INITDIALOG) {
+		CAviConvDlg* owner = reinterpret_cast<CAviConvDlg*>(lParam);
+		::SetWindowLongPtr(dialog, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(owner));
+		::CheckDlgButton(dialog, IDC_MCV_OPENDML, owner->m_OpenDml ? BST_CHECKED : BST_UNCHECKED);
+		HWND choice = ::GetDlgItem(dialog, IDC_MCV_LAGCORRECTION);
+		::SendMessage(choice, CB_INSERTSTRING, CAVIWriter::DwStart, (LPARAM)"dwStart (AVI header)");
+		::SendMessage(choice, CB_INSERTSTRING, CAVIWriter::ExtraFrames, (LPARAM)"Extra video frames");
+		::SendMessage(choice, CB_INSERTSTRING, CAVIWriter::TrimAudio, (LPARAM)"Trim opening audio");
+		::SendMessage(choice, CB_SETCURSEL, owner->m_LagCorrection, 0);
+		return TRUE;
+	}
+	if (message == WM_COMMAND && LOWORD(wParam) == IDOK) {
+		CAviConvDlg* owner = reinterpret_cast<CAviConvDlg*>(::GetWindowLongPtr(dialog, GWLP_USERDATA));
+		owner->m_OpenDml = ::IsDlgButtonChecked(dialog, IDC_MCV_OPENDML) == BST_CHECKED;
+		const LRESULT choice = ::SendDlgItemMessage(dialog, IDC_MCV_LAGCORRECTION, CB_GETCURSEL, 0, 0);
+		if (choice != CB_ERR)
+			owner->m_LagCorrection = static_cast<CAVIWriter::LagCorrection>(choice);
+		::EndDialog(dialog, IDOK);
+		return TRUE;
+	}
+	if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL)) {
+		::EndDialog(dialog, IDCANCEL);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+bool	CAviConvDlg::PrepareAudioCodec( bool choose )
+{
+	const int select = ::SendDlgItemMessage( m_hWnd, IDC_MCV_SAMPLERATE_COMBO, CB_GETCURSEL, 0, 0 );
+	if (select == CB_ERR)
+		return false;
+	m_AviWriter.SetAudioFormat( CConfig::SamplingRateTable[select * 2],
+					CConfig::SamplingRateTable[select * 2 + 1], 1 );
+	if (!choose && m_AviWriter.HasAudioFormat())
+		return true;
+	const MMRESULT result = m_AviWriter.SelectAudioFormat( m_hWnd );
+	if (result != MMSYSERR_NOERROR && result != ACMERR_CANCELED)
+		::MessageBox( m_hWnd, "ACM could not use that codec with the selected export audio format.",
+				VIRTUANES_CAPTION, MB_OK | MB_ICONERROR );
+	return result == MMSYSERR_NOERROR;
 }
 
 DLGMSG	CAviConvDlg::OnConvertDone( DLGMSGPARAM )
@@ -340,11 +445,7 @@ DLGCMD	CAviConvDlg::OnConvertStart( DLGCMDPARAM )
 	char output[MAX_PATH], input[MAX_PATH];
 	DWORD outputLength = GetFullPathName(m_szAviFile, sizeof(output), output, NULL);
 	if (!outputLength || outputLength >= sizeof(output)) return;
-	if (!lstrcmpi(PathFindExtension(output), ".avi")) {
-		DWORD attributes = GetFileAttributes(output);
-		if (attributes != INVALID_FILE_ATTRIBUTES &&
-		    MessageBox(m_hWnd, "Replace the existing AVI file?", VIRTUANES_CAPTION, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-	} else {
+	if (lstrcmpi(PathFindExtension(output), ".avi")) {
 		MessageBox(m_hWnd, "Choose an output filename ending in .avi.", VIRTUANES_CAPTION, MB_OK | MB_ICONINFORMATION);
 		return;
 	}
@@ -352,6 +453,12 @@ DLGCMD	CAviConvDlg::OnConvertStart( DLGCMDPARAM )
 	if (inputLength && inputLength < sizeof(input) && !lstrcmpi(input, output)) return;
 	inputLength = GetFullPathName(m_szMovieFile, sizeof(input), input, NULL);
 	if (inputLength && inputLength < sizeof(input) && !lstrcmpi(input, output)) return;
+	const bool acm = ::IsDlgButtonChecked( m_hWnd, IDC_MCV_ACM ) == BST_CHECKED;
+	if (acm && !PrepareAudioCodec( false ))
+		return;
+	if (GetFileAttributes(output) != INVALID_FILE_ATTRIBUTES &&
+	    MessageBox(m_hWnd, "Replace the existing AVI file?", VIRTUANES_CAPTION, MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
 
 	INT select;
 
@@ -395,10 +502,15 @@ DLGCMD	CAviConvDlg::OnConvertStart( DLGCMDPARAM )
 
 		m_AviWriter.SetFrameRate( 10000, m_pNes->nescfg->FrameRate * 10000 / m_FrameDivider );
 
-		if( !m_AviWriter.Open( m_szAviFile ) ) {
-			CHAR	szTemp[256];
-			::wsprintf( szTemp, CApp::GetErrorString(IDS_ERROR_OPEN), m_szAviFile );
-			throw	szTemp;
+		switch (m_AviWriter.Open( output, m_OpenDml, acm, m_LagCorrection )) {
+		case CAVIWriter::AudioError:
+			throw "ACM could not open the selected audio format.";
+		case CAVIWriter::VideoError:
+			throw "Could not open the selected video compressor.";
+		case CAVIWriter::FileError:
+			throw "Could not open the AVI output file.";
+		case CAVIWriter::Opened:
+			break;
 		}
 
 		if( !(m_hThread = ::CreateThread( NULL, 0, ThreadProc, this, CREATE_SUSPENDED, &m_dwThreadID )) ) {
@@ -418,7 +530,7 @@ DLGCMD	CAviConvDlg::OnConvertStart( DLGCMDPARAM )
 //		m_StartTime = m_FinishTime = ::timeGetTime();
 		::ResumeThread( m_hThread );
 
-	} catch( CHAR* str ) {
+	} catch( const CHAR* str ) {
 		if( m_hThread ) {
 			::TerminateThread( m_hThread, 0 );
 			CLOSEHANDLE( m_hThread );
@@ -454,7 +566,7 @@ DLGMSG	CAviConvDlg::OnTimer( DLGMSGPARAM )
 	INT	nowframe = m_FrameNo;
 	DWORD	elapsed = ::timeGetTime() - m_StartTime;
 
-	if( m_FrameNo >= 0 && elapsed > 5000 ) {
+	if( nowframe > 0 && elapsed > 5000 ) {
 		DWORD	elapsedave = elapsed / nowframe;
 		DWORD	estimation = elapsedave * (m_RecordFrames-nowframe) / 1000;
 		INT	h, m, s;
@@ -573,7 +685,7 @@ _render_loop:
 
 				CDirectDraw::DrawAviChat(pScreen, pNes->GetPlaybackChat());
 				if( !AviWriter.WriteVideo( (const char*)pScreen ) ) {
-					throw	"Write error.(video)";
+					throw	"Could not write AVI video or open the next AVI part.";
 				}
 			} else {
 				pNes->EmulateFrame( FALSE );
@@ -593,7 +705,7 @@ _render_loop:
 
 			pAviConvDlg->m_FrameNo++;
 
-		} catch( CHAR* str ) {
+		} catch( const CHAR* str ) {
 			pNes->MovieStop();
 			AviWriter.Close();
 
@@ -617,9 +729,11 @@ _render_loop:
 	}
 
 	pNes->MovieStop();
-	AviWriter.Close();
+	const bool closed = AviWriter.Close();
 
-	if( bFinish ) {
+	if( bFinish && !closed ) {
+		::PostMessage( pAviConvDlg->m_hWnd, WM_APP+101, 0, (LPARAM)"Could not finalize the AVI file." );
+	} else if( bFinish ) {
 		pAviConvDlg->m_FinishTime = ::timeGetTime();
 		// Convert Done
 		::PostMessage( pAviConvDlg->m_hWnd, WM_APP+100, 0, 0 );
@@ -642,6 +756,10 @@ void	CAviConvDlg::ControlEnable( BOOL bEnable )
 	CTRLENABLE( IDC_MCV_FILTERTYPE_COMBO,	bEnable );
 	CTRLENABLE( IDC_MCV_VIDEOSELECT,	bEnable );
 
+	CTRLENABLE( IDC_MCV_ADVANCED,		bEnable );
+	CTRLENABLE( IDC_MCV_ACM,			bEnable );
+	const bool acmEnabled = bEnable && ::IsDlgButtonChecked( m_hWnd, IDC_MCV_ACM ) == BST_CHECKED;
+	CTRLENABLE( IDC_MCV_AUDIOSELECT, acmEnabled );
 	CTRLENABLE( IDC_MCV_CONVERT,		bEnable );
 }
 

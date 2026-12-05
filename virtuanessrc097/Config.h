@@ -671,7 +671,7 @@ class	CCfgNetPlay
 {
 public:
 	RECT	rcChatPos;
-	BOOL bKRom, bKState, bKailleraState, bKSameDelay;
+	BOOL bKRom, bKState, bKailleraState, bKSameDelay, bKBackBuffer;
 	INT nKHostDelay, nKGuestDelay, nKMaxPlayers;
 	CHAR szKDirectory[128];
 
@@ -687,6 +687,7 @@ public:
 		::lstrcpy( szNick, "NoName" );
 		bKRom = bKState = FALSE;
 		bKailleraState = bKSameDelay = TRUE;
+		bKBackBuffer = FALSE;
 		nKHostDelay = nKGuestDelay = -1;
 		nKMaxPlayers = 4;
 		szKDirectory[0] = 0;

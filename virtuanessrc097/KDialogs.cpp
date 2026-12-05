@@ -2,13 +2,16 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <commdlg.h>
 #include "VirtuaNESres.h"
 #include "App.h"
 #include "Config.h"
+#include "Nes.h"
 
 namespace {
 struct Dialog {
     NES* nes;
+    const char* joinAddress;
     bool waiting;
     bool host;
     std::vector<std::string> addresses;
@@ -51,7 +54,11 @@ void Controls(HWND window, const Dialog& dialog) {
     Enable(window, IDC_K_NICK, idle);
     Enable(window, IDC_K_ROM, idle);
     Enable(window, IDC_K_STATE, idle);
-    Enable(window, IDC_K_LOADSTATE, idle && host && Checked(window, IDC_K_STATE));
+    Enable(window, IDC_K_LOADSTATE, idle && host && dialog.nes && Checked(window, IDC_K_STATE));
+    Enable(window, IDC_K_SPECTATORS, idle && host);
+    Enable(window, IDC_K_SPECTATE, idle && !host);
+    Enable(window, IDC_K_LATE_JOIN, idle && host);
+    Enable(window, IDC_K_BACK_BUFFER, idle && host);
     Enable(window, IDC_K_LIST, idle && host);
     Enable(window, IDC_K_LEGACY, idle && dialog.nes != NULL);
     Enable(window, IDC_K_DIRECTORY, idle);
@@ -64,7 +71,27 @@ void Controls(HWND window, const Dialog& dialog) {
     Enable(window, IDC_K_SAME_DELAY, host && canSeparate && !starting);
     Enable(window, IDC_K_DELAY1, host ? !starting : guestMayChoose);
     SetDlgItemText(window, IDC_K_DELAY_LABEL, host && !separate ? "Shared delay" : "Your delay");
-    Enable(window, IDOK, idle || (dialog.host && !starting && players >= 2));
+    Enable(window, IDOK, idle || (dialog.host && !starting && KNet.CanStart()));
+}
+
+bool ChooseHostRom(HWND window, KSetup& setup) {
+    OPENFILENAME picker;
+    char path[MAX_PATH] = { 0 };
+    ZeroMemory(&picker, sizeof(picker));
+    picker.lStructSize = sizeof(picker);
+    picker.hwndOwner = window;
+    picker.lpstrTitle = "Choose a ROM to host";
+    picker.lpstrFilter = "NES ROMs and archives\0*.nes;*.zip;*.lzh;*.rar;*.cab\0All files\0*.*\0";
+    picker.lpstrFile = path;
+    picker.nMaxFile = sizeof(path);
+    picker.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
+    if (!GetOpenFileName(&picker)) return false;
+    if (!KReadRomImage(path, setup)) {
+        SetDlgItemText(window, IDC_K_STATUS, "Select a supported NES ROM.");
+        return false;
+    }
+    setup.localRom = path;
+    return true;
 }
 
 void Start(HWND window, Dialog& dialog) {
@@ -75,9 +102,14 @@ void Start(HWND window, Dialog& dialog) {
     setup.inputDelay = ChosenDelay(window);
     setup.romTransfer = Checked(window, IDC_K_ROM);
     setup.stateTransfer = Checked(window, IDC_K_STATE);
+    setup.allowSpectators = setup.host && Checked(window, IDC_K_SPECTATORS);
+    setup.allowLateJoin = setup.host && Checked(window, IDC_K_LATE_JOIN);
+    setup.backBuffer = setup.host && Checked(window, IDC_K_BACK_BUFFER);
+    setup.spectate = !setup.host && Checked(window, IDC_K_SPECTATE);
     Config.netplay.bKRom = setup.romTransfer;
     Config.netplay.bKState = setup.stateTransfer;
     if (setup.host) {
+        Config.netplay.bKBackBuffer = setup.backBuffer;
         Config.netplay.nKHostDelay = setup.inputDelay;
         Config.netplay.nKMaxPlayers = setup.maxPlayers;
     } else Config.netplay.nKGuestDelay = setup.inputDelay;
@@ -105,18 +137,19 @@ void Start(HWND window, Dialog& dialog) {
         SetDlgItemText(window, IDC_K_STATUS, "Enter a host address, or select a waiting game.");
         return;
     }
-    const bool loaded = KReadRom(dialog.nes, setup);
-    if (!loaded && setup.host) {
-        SetDlgItemText(window, IDC_K_STATUS, "Open a matching ROM before hosting.");
-        return;
-    }
-    if (setup.host) {
+    if (setup.host && !dialog.nes) {
+        if (!ChooseHostRom(window, setup)) return;
+    } else if (setup.host) {
+        if (!KReadRom(dialog.nes, setup)) {
+            SetDlgItemText(window, IDC_K_STATUS, "Open a supported NES ROM before hosting.");
+            return;
+        }
         KCaptureSave(dialog.nes, setup.save);
         if (setup.stateTransfer && Checked(window, IDC_K_LOADSTATE) && !KCaptureState(dialog.nes, setup.state)) {
             SetDlgItemText(window, IDC_K_STATUS, "Could not capture the current state.");
             return;
         }
-    }
+    } else KReadRom(dialog.nes, setup);
 
     lstrcpyn(Config.netplay.szNick, setup.nick.c_str(), sizeof(Config.netplay.szNick));
     if (!KNet.Begin(setup)) {
@@ -130,9 +163,26 @@ void Start(HWND window, Dialog& dialog) {
 }
 
 void StartWaitingGame(HWND window, Dialog& dialog) {
-    if (!dialog.host || KNet.Starting() || KNet.WaitingPlayers() < 2) return;
+    if (!dialog.host || KNet.Starting() || !KNet.CanStart()) return;
+    const KSetup& setup = KNet.Result();
     KNet.SetInputDelay(ChosenDelay(window));
-    KNet.StartHost();
+    if (setup.localRom.empty()) KNet.StartHost();
+    else {
+        KSetup prepared;
+        bool ready = false;
+        try {
+            NES rom(setup.localRom.c_str(), TRUE);
+            ready = KReadRom(&rom, prepared) && !rom.HasEnabledCheats() &&
+                    !memcmp(setup.identity, prepared.identity, sizeof(setup.identity));
+            if (ready) KCaptureSave(&rom, prepared.save);
+        } catch (...) {}
+        if (!ready) {
+            MessageBox(window, "Could not start the selected ROM. Check that the file has not changed and cheats are off.",
+                       "VirtuaNES-K", MB_OK);
+            return;
+        }
+        KNet.StartHost(&prepared);
+    }
     Controls(window, dialog);
 }
 
@@ -141,16 +191,17 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
     if (message == WM_INITDIALOG) {
         dialog = reinterpret_cast<Dialog*>(lParam);
         SetWindowLongPtr(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(dialog));
-        CheckRadioButton(window, IDC_K_HOST, IDC_K_JOIN, dialog->nes ? IDC_K_HOST : IDC_K_JOIN);
+        CheckRadioButton(window, IDC_K_HOST, IDC_K_JOIN, dialog->nes && !dialog->joinAddress ? IDC_K_HOST : IDC_K_JOIN);
         SendDlgItemMessage(window, IDC_K_NICK, EM_SETLIMITTEXT, 32, 0);
         SendDlgItemMessage(window, IDC_K_DIRECTORY, EM_SETLIMITTEXT, 127, 0);
         SetDlgItemText(window, IDC_K_PORT, Config.netplay.szRecentPort[0]);
-        SetDlgItemText(window, IDC_K_ADDRESS, Config.netplay.szRecentHost[0]);
+        SetDlgItemText(window, IDC_K_ADDRESS, dialog->joinAddress ? dialog->joinAddress : Config.netplay.szRecentHost[0]);
         SetDlgItemText(window, IDC_K_NICK, Config.netplay.szNick);
         SetDlgItemText(window, IDC_K_DIRECTORY, Config.netplay.szKDirectory);
         Check(window, IDC_K_ROM, Config.netplay.bKRom);
         Check(window, IDC_K_STATE, Config.netplay.bKState);
         Check(window, IDC_K_SAME_DELAY, Config.netplay.bKSameDelay);
+        Check(window, IDC_K_BACK_BUFFER, Config.netplay.bKBackBuffer);
         for (int player = 2; player <= KMaxPlayers; ++player) {
             char text[2] = { static_cast<char>('0' + player), 0 };
             SendDlgItemMessage(window, IDC_K_MAX_PLAYERS, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
@@ -164,7 +215,7 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
             sprintf(text, "%d %s", n, n == 1 ? "frame" : "frames");
             SendDlgItemMessage(window, IDC_K_DELAY1, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text));
         }
-        ShowDelay(window, dialog->nes ? Config.netplay.nKHostDelay : Config.netplay.nKGuestDelay);
+        ShowDelay(window, Checked(window, IDC_K_HOST) ? Config.netplay.nKHostDelay : Config.netplay.nKGuestDelay);
         Controls(window, *dialog);
         return TRUE;
     }
@@ -188,12 +239,15 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
         if (dialog->host) {
             int ready = KNet.WaitingPlayers();
             if (KNet.Starting()) strcpy(text, "Starting game and transferring data...");
+            else if (KNet.WaitingSpectators())
+                sprintf(text, "%d players and %d spectators connected.", ready, KNet.WaitingSpectators());
             else if (ready < 2) strcpy(text, "Waiting for a player to join...");
             else sprintf(text, "%d players connected.", ready);
             SetDlgItemText(window, IDC_K_STATUS, text);
             SetDlgItemText(window, IDOK, "Start game");
         } else if (KNet.Starting()) SetDlgItemText(window, IDC_K_STATUS, "Starting game and transferring data...");
         else if (slot < 0) SetDlgItemText(window, IDC_K_STATUS, "Connecting to the host...");
+        else if (slot == KMaxPlayers) SetDlgItemText(window, IDC_K_STATUS, "Spectating when the host starts.");
         else {
             sprintf(text, "Joined as P%d. %s", slot + 1, KNet.SeparateDelay() ? "Choose a delay or leave it on Auto." : "The host sets the shared delay.");
             SetDlgItemText(window, IDC_K_STATUS, text);
@@ -301,9 +355,10 @@ bool InsertAfter(HMENU menu, UINT anchor, UINT id, const char* label) {
 }
 }
 
-INT_PTR KNetDialog(HWND owner, NES* nes) {
+INT_PTR KNetDialog(HWND owner, NES* nes, const char* joinAddress) {
     Dialog dialog;
     dialog.nes = nes;
+    dialog.joinAddress = joinAddress;
     dialog.waiting = false;
     dialog.host = false;
     return DialogBoxParam(CApp::GetInstance(), MAKEINTRESOURCE(IDD_K_NETPLAY), owner, NetProc, reinterpret_cast<LPARAM>(&dialog));
@@ -318,5 +373,6 @@ HMENU KMainMenu() {
     InsertAfter(menu, ID_CFG_MOVIE, ID_K_MOVIES, "Automatic Movies and Chat(&A)...");
     InsertAfter(menu, ID_NETPLAY_CONNECT, ID_K_KAILLERA, "Kaillera(&K)...");
     InsertAfter(menu, ID_NETPLAY_CHAT, ID_K_CHAT_WINDOW, "Netplay Chat Window(&W)...");
+    InsertAfter(menu, ID_K_CHAT_WINDOW, ID_K_BRIDGE, "Matterbridge Settings...");
     return menu;
 }

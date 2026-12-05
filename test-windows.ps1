@@ -5,12 +5,16 @@ param(
     [AllowEmptyCollection()][ValidateSet(2, 3, 4)][int[]]$PlayerCounts = @(2, 3, 4),
     [string]$KailleraFixture,
     [string]$OriginalVirtuaNES,
-    [string]$DirectoryExecutable = "$PSScriptRoot/build/directory/release/virtuanet.exe",
+    [string]$DirectoryExecutable = "$PSScriptRoot/../ZBattle-II/target/release/zbattle-ii.exe",
     [string]$KnownRom = "$PSScriptRoot/TESTROM/Mario_Bros.nes",
     [string]$BrowserExe,
     [switch]$BrowserWithoutSandbox,
     [switch]$KailleraBrowser,
-    [switch]$DefaultFocusBehavior
+    [switch]$DefaultFocusBehavior,
+    [switch]$SpectatorsOnly,
+    [switch]$DeferredHostOnly,
+    [switch]$BackBuffer,
+    [switch]$RollbackOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -120,6 +124,16 @@ public static class VirtuaTest {
         return (GetMenuState(FindMenu(hwnd, GetMenu(hwnd), command), command, 0) & 3) == 0;
     }
     public static void SetText(IntPtr dialog, int field, string text) { SendMessage(GetDlgItem(dialog, field), 0x0c, IntPtr.Zero, text); }
+    public static void SetFileName(IntPtr dialog, string path) {
+        SendMessage(dialog, 0x464, (IntPtr)0x480, path);
+        EnumChildWindows(dialog, delegate(IntPtr item, IntPtr context) {
+            var name = new StringBuilder(32);
+            GetClassName(item, name, name.Capacity);
+            if (name.ToString() == "Edit" && IsWindowVisible(item)) SendMessage(item, 0x0c, IntPtr.Zero, path);
+            return true;
+        }, IntPtr.Zero);
+        PostMessage(GetDlgItem(dialog, 1), 0xf5, IntPtr.Zero, IntPtr.Zero);
+    }
     public static bool ChooseFile(IntPtr dialog, string path) {
         IntPtr edit = GetDlgItem(dialog, 0x480);
         if (edit == IntPtr.Zero) {
@@ -722,25 +736,302 @@ function Test-RomCache($Fixture) {
     Write-Output 'PASS persistent ROM cache reuses locked unchanged metadata, rescans changes, adds new ROMs, and removes missing ROMs'
 }
 
+function Send-GamePacket($Stream, [byte]$Kind, [byte[]]$Body, [switch]$Split) {
+    [byte[]]$packet = @($Kind) + [BitConverter]::GetBytes([uint32]$Body.Length) + $Body
+    if ($Split) {
+        $Stream.Write($packet, 0, 2)
+        Start-Sleep -Milliseconds 60
+        $Stream.Write($packet, 2, 5)
+        Start-Sleep -Milliseconds 60
+        if ($Stream.DataAvailable) { throw 'Host confirmed an incomplete input packet' }
+        $Stream.Write($packet, 7, $packet.Length - 7)
+    } else {
+        $Stream.Write($packet, 0, $packet.Length)
+    }
+}
+
+function Read-GameBytes($Stream, [int]$Length) {
+    $bytes = New-Object byte[] $Length
+    $offset = 0
+    while ($offset -lt $Length) {
+        $count = $Stream.Read($bytes, $offset, $Length - $offset)
+        if (!$count) { throw 'Game connection closed' }
+        $offset += $count
+    }
+    return ,$bytes
+}
+
+function Read-GamePacket($Stream) {
+    $header = Read-GameBytes $Stream 5
+    $length = [BitConverter]::ToUInt32($header, 1)
+    if ($length -gt 512KB) { throw "Unexpected game packet size $length" }
+    @{ Kind = $header[0]; Body = (Read-GameBytes $Stream $length) }
+}
+
+function Read-RollbackFixtureRam($State) {
+    $bytes = [IO.File]::ReadAllBytes($State)
+    $ram = [Text.Encoding]::ASCII.GetString($bytes).IndexOf('RAM DATA')
+    if ($ram -lt 0) { throw 'Rollback fixture state has no RAM block' }
+    return @($bytes[$ram + 16], $bytes[$ram + 17])
+}
+
+function Test-Rollback([bool]$Enabled) {
+    $case = (New-Item -ItemType Directory -Path "$work/rollback-$Enabled").FullName
+    $rom = New-Fixture $case
+    $image = [IO.File]::ReadAllBytes($rom)
+    # Count vblanks and P2 A presses in the internal RAM cleared at game start.
+    # The backdrop is red during vblanks 5 through 11 and green otherwise.
+    [byte[]]$code = 0x78,0xd8,0xa2,0xff,0x9a,0xa9,0,0x8d,0,0x20,0x8d,1,0x20,
+        0x2c,2,0x20,0x10,0xfb,0xee,0,0,0xa9,1,0x8d,0x16,0x40,0x4a,0x8d,0x16,0x40,
+        0xad,0x17,0x40,0x29,1,0x18,0x6d,1,0,0x8d,1,0,
+        0xa9,0x3f,0x8d,6,0x20,0xa9,0,0x8d,6,0x20,0xa5,0,
+        0xc9,5,0x90,8,0xc9,12,0xb0,4,0xa9,0x16,0xd0,2,0xa9,0x1a,
+        0x8d,7,0x20,0xa9,0,0x8d,6,0x20,0x8d,6,0x20,0x4c,0x0d,0x80
+    [Array]::Copy($code, 0, $image, 16, $code.Length)
+    [IO.File]::WriteAllBytes($rom, $image)
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try { $identity = $hash.ComputeHash($image) } finally { $hash.Dispose() }
+    $port = Free-Port
+    $client = [Net.Sockets.TcpClient]::new()
+    $instance = Start-Player "$case/host" $HostBuild $rom 0 $port
+    try {
+        $main = Find-Window $instance 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        Start-Sleep -Milliseconds 300
+        [VirtuaTest]::Command($main, 0x80d0)
+        $hosting = Find-Window $instance 'VirtuaNES-K Netplay'
+        [VirtuaTest]::ChooseCombo($hosting, 8104, 0)
+        [VirtuaTest]::SetCheck($hosting, 8103, $Enabled)
+        if (!$Enabled) { [VirtuaTest]::ChooseCombo($hosting, 8131, 1) }
+        [VirtuaTest]::Command($hosting, 1)
+        [void](Wait-For 'the rollback host to listen' { [VirtuaTest]::Read($hosting, 8115) -match 'Waiting for a player' })
+        $client.NoDelay = $true
+        $client.Connect('127.0.0.1', $port)
+        $stream = $client.GetStream()
+        $stream.ReadTimeout = 4500
+        $capabilities = if ($Enabled) { 34 } else { 2 }
+        [byte[]]$hello = [Text.Encoding]::ASCII.GetBytes('VNK3') + @($capabilities) + $identity + [Text.Encoding]::ASCII.GetBytes('Split input fixture')
+        Send-GamePacket $stream 1 $hello
+        $starting = $false
+        do {
+            $packet = Read-GamePacket $stream
+            if ($packet.Kind -eq 8) { Send-GamePacket $stream 8 $packet.Body }
+            if ($packet.Kind -eq 9) {
+                Send-GamePacket $stream 9 @(255)
+                if (!$starting) {
+                    [void](Wait-For 'the split input fixture to join' { [VirtuaTest]::Read($hosting, 8115) -match '2 players' })
+                    [VirtuaTest]::Command($hosting, 1)
+                    $starting = $true
+                }
+            }
+        } while ($packet.Kind -in 8,9)
+        if ($packet.Kind -ne 2 -or $packet.Body.Length -lt 45 -or
+            [bool]($packet.Body[3] -band 2) -ne $Enabled -or $packet.Body[41] -or $packet.Body[42]) {
+            throw 'Host did not select the expected Back Buffer mode and zero delay'
+        }
+        foreach ($kind in 3,4,5) {
+            if ((Read-GamePacket $stream).Kind -ne $kind) { throw 'Unexpected setup packet' }
+        }
+        if ($Enabled) {
+            # Give the host time to fill the prediction window before saving confirmed RAM.
+            Start-Sleep -Milliseconds 250
+            $preview = "$case/predicted-frame.png"
+            [VirtuaTest]::Capture(@($main), $preview)
+            $bitmap = [Drawing.Bitmap]::new($preview)
+            try {
+                $pixel = $bitmap.GetPixel([int]($bitmap.Width / 2), [int]($bitmap.Height / 2))
+                if ($pixel.R -le $pixel.G -or $pixel.R -le $pixel.B) {
+                    throw 'The host did not display the predicted backdrop while waiting for input'
+                }
+            } finally { $bitmap.Dispose() }
+            [VirtuaTest]::Command($main, 0x8150)
+            $state = Wait-For 'a confirmed state while remote input is pending' { Find-File "$case/host" '*.st0' }
+            if ((Read-RollbackFixtureRam $state) -join ',' -ne '0,0') { throw 'The saved state contains predicted frames' }
+        }
+        foreach ($tick in 0..7) {
+            $pad = [byte]($tick -eq 3)
+            [byte[]]$padPacket = [BitConverter]::GetBytes([uint32]$tick) + @($pad)
+            Send-GamePacket $stream 6 $padPacket -Split:($tick -eq 3)
+            $frame = Read-GamePacket $stream
+            if ($frame.Kind -ne 7 -or [BitConverter]::ToUInt32($frame.Body, 0) -ne $tick -or $frame.Body[5] -ne $pad) {
+                throw "Incorrect confirmed input for frame $tick"
+            }
+        }
+        if ($Enabled) {
+            [VirtuaTest]::Command($main, 0x8151)
+            $state = Wait-For 'confirmed state after the late button press' { Find-File "$case/host" '*.st1' }
+            $ram = Read-RollbackFixtureRam $state
+            if ($ram[0] -lt 7 -or $ram[0] -gt 8 -or $ram[1] -ne 1) {
+                throw "Late input should affect confirmed RAM exactly once, got $($ram -join ',')"
+            }
+        }
+    } finally {
+        $client.Dispose()
+        Stop-Player $instance
+    }
+    $movie = Find-File "$case/host" '*.vmv'
+    if (!$movie -or [BitConverter]::ToUInt32([IO.File]::ReadAllBytes($movie), 56) -ne 8) {
+        throw 'The movie should contain exactly the eight confirmed frames'
+    }
+    Write-Output "PASS Back Buffer $Enabled with split TCP input, confirmed frame ordering, and movie frame count"
+}
+
+function Test-Spectators {
+    $case = (New-Item -ItemType Directory -Path "$work/spectators").FullName
+    $rom = New-Fixture $case
+    [byte[]]$save = 0..8191 | ForEach-Object { [byte](($_ * 31 + 73) -band 255) }
+    [IO.File]::WriteAllBytes("$case/NetplayFixture.sav", $save)
+    $port = Free-Port
+    $instances = @()
+    try {
+        $instances += Start-Player "$case/host" $HostBuild $rom 0 $port 0 '' 1 1
+        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        [VirtuaTest]::Command($hostMain, 0x80d0)
+        $hosting = Find-Window $instances[0] 'VirtuaNES-K Netplay'
+        [VirtuaTest]::ChooseCombo($hosting, 8104, 0)
+        [VirtuaTest]::SetText($hosting, 8105, [string]$port)
+        [VirtuaTest]::SetText($hosting, 8107, 'Host')
+        [VirtuaTest]::SetCheck($hosting, 8117, $true)
+        [VirtuaTest]::SetCheck($hosting, 8119, $true)
+        [VirtuaTest]::SetCheck($hosting, 8103, $BackBuffer)
+        [VirtuaTest]::Command($hosting, 1)
+
+        foreach ($name in 'Viewer','LatePlayer','Overflow') {
+            $peerDir = (New-Item -ItemType Directory -Path "$case/$name").FullName
+            $localRom = "$peerDir/NetplayFixture.nes"
+            Copy-Item -LiteralPath $rom -Destination $localRom
+            [IO.File]::WriteAllBytes("$peerDir/NetplayFixture.sav", (New-Object byte[] 8192))
+            $peer = Start-Player $peerDir $GuestBuild $localRom 0 $port 0 '' 1 1
+            $instances += $peer
+            $main = Find-Window $peer 'VirtuaNES-K 0.97.1 - NetplayFixture'
+            [VirtuaTest]::Command($main, 0x80d0)
+            $join = Find-Window $peer 'VirtuaNES-K Netplay'
+            [void][VirtuaTest]::CheckRadioButton($join, 8100, 8102, 8102)
+            [VirtuaTest]::Command($join, 8102)
+            [void](Wait-For 'the Back Buffer checkbox to become disabled for the guest' {
+                ![VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($join, 8103))
+            })
+            [VirtuaTest]::SetText($join, 8106, "127.0.0.1:$port")
+            [VirtuaTest]::SetText($join, 8107, $name)
+            [VirtuaTest]::SetCheck($join, 8118, ($name -eq 'Viewer'))
+            [VirtuaTest]::Command($join, 1)
+
+            if ($name -eq 'Viewer') {
+                [void](Wait-For 'spectator in the waiting game' { [VirtuaTest]::Read($join, 8115) -match 'Spectating' })
+                [VirtuaTest]::Command($hosting, 1)
+                $hostChat = Find-Window $instances[0] 'Netplay chat'
+            }
+            $chat = Find-Window $peer $(if ($name -eq 'LatePlayer') {'Netplay chat'} else {'Spectator chat'})
+            if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($chat, 8110)) -ne ($name -eq 'LatePlayer')) {
+                throw "Unexpected chat permissions for $name"
+            }
+            if ($name -ne 'LatePlayer') {
+                foreach ($command in 0x8000,0x8103,0x8140) {
+                    if ([VirtuaTest]::MenuEnabled($main, $command)) {
+                        throw "Spectator $name could open a ROM or load a state"
+                    }
+                }
+            }
+            [VirtuaTest]::SetText($hostChat, 8101, "Game continued with $name")
+            [VirtuaTest]::Command($hostChat, 8110)
+            [void](Wait-For "$name to receive a live frame" {
+                [VirtuaTest]::Read($chat, 8100).Contains("Host: Game continued with $name")
+            })
+            [VirtuaTest]::Command($main, 0x8150)
+            $saved = Wait-For "$name to save an emulated frame" { Find-File $peerDir '*.st0' }
+            $bytes = [IO.File]::ReadAllBytes($saved)
+            $ram = [Text.Encoding]::ASCII.GetString($bytes).IndexOf('RAM DATA')
+            if ($ram -lt 0) { throw "No RAM in $name snapshot" }
+            $size = [BitConverter]::ToUInt32($bytes, $ram + 12)
+            $offset = $ram + 16 + $size - $save.Length
+            if ([Convert]::ToBase64String($bytes, $offset, $save.Length) -ne [Convert]::ToBase64String($save)) {
+                throw "Host SRAM was not synchronized to $name"
+            }
+        }
+        Stop-Player $instances[3]
+        [VirtuaTest]::SetText($hostChat, 8101, 'Game continued after spectator left')
+        [VirtuaTest]::Command($hostChat, 8110)
+        $lateChat = Find-Window $instances[2] 'Netplay chat'
+        [void](Wait-For 'play to continue after spectator disconnect' {
+            [VirtuaTest]::Read($lateChat, 8100).Contains('Host: Game continued after spectator left')
+        })
+        Write-Output 'PASS waiting spectator, live player join, overflow spectator, synchronized SRAM, and spectator disconnect'
+    } finally {
+        foreach ($instance in $instances) { Stop-Player $instance }
+    }
+}
+
+function Test-DeferredHost {
+    $case = (New-Item -ItemType Directory -Path "$work/deferred-host").FullName
+    $rom = New-Fixture $case
+    $port = Free-Port
+    $instances = @()
+    try {
+        $instances += Start-Player "$case/host" $HostBuild '' 0 $port
+        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1'
+        [VirtuaTest]::Command($hostMain, 0x80d0)
+        $hosting = Find-Window $instances[0] 'VirtuaNES-K Netplay'
+        [void][VirtuaTest]::CheckRadioButton($hosting, 8100, 8102, 8100)
+        [VirtuaTest]::Command($hosting, 8100)
+        [VirtuaTest]::SetText($hosting, 8105, [string]$port)
+        [VirtuaTest]::Command($hosting, 1)
+        $picker = Find-Window $instances[0] 'Choose a ROM to host'
+        [VirtuaTest]::SetFileName($picker, $rom)
+        [void](Wait-For 'host to wait after selecting a ROM' {
+            [VirtuaTest]::Read($hosting, 8115).Contains('Waiting for a player')
+        })
+        if ([VirtuaTest]::Find($instances[0].Id, 'VirtuaNES-K 0.97.1 - NetplayFixture') -ne [IntPtr]::Zero) {
+            throw 'The host started its ROM before starting the netplay game.'
+        }
+        $instances += Start-Player "$case/guest" $GuestBuild "virtuanes://127.0.0.1:$port" 0 $port
+        $joining = Find-Window $instances[1] 'VirtuaNES-K Netplay'
+        if ([VirtuaTest]::Read($joining, 8106) -ne "127.0.0.1:$port") { throw 'The link did not prefill the host address.' }
+        [VirtuaTest]::Command($joining, 1)
+        [void](Wait-For 'guest to join by URL' { [VirtuaTest]::Read($joining, 8115).Contains('Joined as P2') })
+        [VirtuaTest]::Command($hosting, 1)
+        foreach ($instance in $instances) { [void](Find-Window $instance 'VirtuaNES-K 0.97.1 -') }
+        Write-Output 'PASS ROM selection without starting emulation, VirtuaNES URL join, and explicit game start'
+    } finally {
+        foreach ($instance in $instances) { Stop-Player $instance }
+    }
+}
+
+if ($RollbackOnly) {
+    Test-Rollback $true
+    Test-Rollback $false
+    return
+}
+
+if ($DeferredHostOnly) {
+    Test-DeferredHost
+    return
+}
+
+if ($SpectatorsOnly) {
+    Test-Spectators
+    return
+}
+
 $directoryPort = Free-Port
 $httpPort = Free-Port
 $httpBase = "http://127.0.0.1:$httpPort"
-@"
-native_bind=127.0.0.1:$directoryPort
-web_bind=127.0.0.1:$httpPort
-title=NES Game Directory
-json_path=/feed.json
-"@ | Set-Content -Encoding Ascii -LiteralPath "$work/directory.conf"
-$directory = Start-Process -WindowStyle Hidden -FilePath $DirectoryExecutable -ArgumentList @('--config', ('"' + "$work/directory.conf" + '"')) -PassThru -RedirectStandardOutput "$work/directory.log" -RedirectStandardError "$work/directory.err"
+@{
+    netplay_host = '127.0.0.1'
+    netplay_port = $directoryPort
+    zsnes = $false
+    web_text = @{ title = 'NES Game Directory' }
+} | ConvertTo-Json | Set-Content -Encoding Ascii -LiteralPath "$work/directory.json"
+$directory = Start-Process -WindowStyle Hidden -FilePath $DirectoryExecutable -ArgumentList @('--config', ('"' + "$work/directory.json" + '"'), '--port', $httpPort) -PassThru -RedirectStandardOutput "$work/directory.log" -RedirectStandardError "$work/directory.err"
 $players = @()
 $failures = @()
 $webEvidence = $null
 try {
-    [void](Wait-For 'VirtuaNet to listen' { try { (Read-Listing $directoryPort) -eq "END`n" } catch { $false } })
+    [void](Wait-For 'ZBattle II to listen' { try { (Read-Listing $directoryPort) -eq "END`n" } catch { $false } })
     try { Test-ZippedRom }
     catch { $failures += "ZIP load - $_"; Write-Warning $failures[-1] }
     try { Test-OfflineMovie }
     catch { $failures += "Offline movie - $_"; Write-Warning $failures[-1] }
+    try { Test-DeferredHost }
+    catch { $failures += "Deferred host - $_"; Write-Warning $failures[-1] }
     foreach ($count in $PlayerCounts) {
         $case = (New-Item -ItemType Directory -Path "$work/$count-players").FullName
         $players = @()
@@ -771,16 +1062,18 @@ try {
             [VirtuaTest]::SetCheck($hostDialog, 8108, !$localLookup)
             [VirtuaTest]::SetCheck($hostDialog, 8111, $true)
             [VirtuaTest]::SetCheck($hostDialog, 8110, $true)
+            [VirtuaTest]::SetCheck($hostDialog, 8103, $BackBuffer)
             [VirtuaTest]::Command($hostDialog, 1)
             Wait-Roster $port 1 $capacity
             if ([VirtuaTest]::IsWindowEnabled([VirtuaTest]::GetDlgItem($hostDialog, 1))) { throw 'The host can start before a player joins' }
             [VirtuaTest]::Capture(@($hostDialog), "$case/01-host-waiting.png")
-            $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
+            $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/api/v1/games").Content
             $entries = $json | ConvertFrom-Json
             $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
-            if ($listing.nickname -ne 'Host' -or $listing.current_players -ne 1 -or $listing.max_players -ne $capacity -or $listing.title -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, roster, and game' }
+            if ($listing.platform -ne 'virtuanes' -or $listing.server -ne 'Host' -or $listing.players -ne 1 -or $listing.limit -ne $capacity -or $listing.name -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, roster, and game' }
             $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
-            if ($html -notmatch 'NES Game Directory' -or $html -notmatch "<td>1/$capacity</td>") { throw 'The web listing did not show the configured title and roster' }
+            if ($html -notmatch 'NES Game Directory' -or $html -notmatch "<td>1/$capacity(?:</td>|<td>)") { throw 'The web listing did not show the configured title and roster' }
+            if ($BrowserExe -and $count -eq 2) { $webEvidence = @{ Folder = $case; Html = $html; Json = $json } }
 
             for ($i = 1; $i -lt $count; $i++) {
                 $playerDir = "$case/$($i + 1)"
@@ -852,13 +1145,12 @@ try {
                 [VirtuaTest]::SetText($dialogs[1], 8106, "127.0.0.1:$port")
                 [VirtuaTest]::Command($dialogs[1], 1)
                 Wait-Roster $port 2 $capacity
-                $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/feed.json").Content
+                $json = (Invoke-WebRequest -UseBasicParsing "$httpBase/api/v1/games").Content
                 $entries = $json | ConvertFrom-Json
                 $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
                 $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
-                if ($listing.current_players -ne 2 -or $listing.max_players -ne 2 -or $html -notmatch '<td>2/2</td>') { throw 'Web and JSON did not show the updated roster' }
-                if ($BrowserExe) { $webEvidence = @{ Folder = $case; Html = $html; Json = $json } }
-                Write-Output 'PASS waiting roster updates 1/2 to 2/2 and back, a full game rejects extras, and both web interfaces show current/max'
+                if ($listing -or $html.Contains("virtuanes://127.0.0.1:$port")) { throw 'A full game remained in the web listing' }
+                Write-Output 'PASS native waiting roster updates, full games reject extras, and the web listing shows only games with open seats'
             }
 
             [void](Wait-For 'all players and their pings in the host dialog' { [VirtuaTest]::Read($hostDialog, 8115) -eq "$count players connected." })

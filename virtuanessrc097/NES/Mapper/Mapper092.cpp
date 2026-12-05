@@ -34,8 +34,10 @@ void	Mapper092::Write( WORD addr, BYTE data )
 			// OSD‚É‚·‚é‚×‚«‚©c
 			if( Config.sound.bExtraSoundEnable ) {
 DEBUGOUT( "CODE %02X\n", data );
-				DirectSound.EsfAllStop();
-				DirectSound.EsfPlay( ESF_MOEPRO_STRIKE+tbl[data&0x0F] );
+				if (!nes->IsNetPreview()) {
+					DirectSound.EsfAllStop();
+					DirectSound.EsfPlay( ESF_MOEPRO_STRIKE+tbl[data&0x0F] );
+				}
 			}
 		}
 	}

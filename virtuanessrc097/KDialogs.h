@@ -4,7 +4,7 @@
 #include "KNet.h"
 
 enum { KDialogLegacy = 20 };
-INT_PTR KNetDialog(HWND owner, NES* nes);
+INT_PTR KNetDialog(HWND owner, NES* nes, const char* joinAddress = NULL);
 void KMovieDialog(HWND owner);
 HMENU KMainMenu();
 

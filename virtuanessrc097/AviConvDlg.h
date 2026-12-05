@@ -34,16 +34,22 @@ protected:
 	DLGCMD		OnMovieFileBrowse( DLGCMDPARAM );
 	DLGCMD		OnAviFileBrowse( DLGCMDPARAM );
 	DLGCMD		OnVideoCompressSelect( DLGCMDPARAM );
+	DLGCMD		OnAudioCompressSelect( DLGCMDPARAM );
+	DLGCMD		OnAcmToggle( DLGCMDPARAM );
+	DLGCMD		OnAdvancedOptions( DLGCMDPARAM );
 	DLGCMD		OnConvertStart( DLGCMDPARAM );
 
 	DLGMSG		OnConvertDone( DLGMSGPARAM );
 	DLGMSG		OnConvertError( DLGMSGPARAM );
 
 	void	ControlEnable( BOOL bEnable );
+	bool	PrepareAudioCodec( bool choose );
 
 	//
 	CAVIWriter	m_AviWriter;
 	NES*		m_pNes;
+	bool	m_OpenDml;
+	CAVIWriter::LagCorrection m_LagCorrection;
 
 	INT	m_FrameDivider;
 
@@ -76,6 +82,7 @@ protected:
 
 
 private:
+	static KDialogResult CALLBACK AdvancedProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam);
 };
 
 #endif	// !__CAVICONVDLG_INCLUDED__

@@ -27,8 +27,10 @@ void	Mapper086::WriteLow( WORD addr, BYTE data )
 
 			// OSD‚É‚·‚é‚×‚«‚©c
 			if( Config.sound.bExtraSoundEnable ) {
-				DirectSound.EsfAllStop();
-				DirectSound.EsfPlay( ESF_MOEPRO_STRIKE+(data&0x0F) );
+				if (!nes->IsNetPreview()) {
+					DirectSound.EsfAllStop();
+					DirectSound.EsfPlay( ESF_MOEPRO_STRIKE+(data&0x0F) );
+				}
 			}
 		}
 		reg = data;

@@ -30,15 +30,15 @@ Press **T** to compose chat in the game window. A blinking underscore marks the 
 
 ## Waiting games
 
-The optional waiting-game directory lists the host's nickname, game, address, and **current/max** roster while the emulator is waiting. Both numbers include the host. Players connect directly to the host for gameplay. The directory is distributed as the independent VirtuaNet project.
+ZBattle II lists the host's nickname, game, address, and **current/max** roster while the emulator is waiting. Both numbers include the host. Players connect directly to the host for gameplay. Use the merged Rust ZBattle II directory for VirtuaNES-K and ZSNES listings.
 
 ```powershell
-cargo run --manifest-path path/to/VirtuaNet/Cargo.toml --offline --release -- 0.0.0.0:7846
+zbattle-ii.exe --host 127.0.0.1 --port 8080 --config config.example.json
 ```
 
 In the netplay dialog, enter the server address in **Directory**. A host selects **List my game** to publish the listing. A guest uses **Refresh** and selects a row to fill in the host address. The default directory port is TCP 7846. Use the same build on all peers for the current direct netplay protocol. Use **Legacy 0.97** for the original connection protocol.
 
-The directory verifies listed games by connecting to the host's advertised TCP game port and checking a reply from the emulator. For Internet hosting behind a router, the game port must be reachable from the directory. Use the updated emulator and directory server for verified listings. Hosting by direct address remains available with **List my game** cleared.
+The directory verifies listed games by connecting to the host's advertised TCP game port and checking a reply from the emulator. For Internet hosting behind a router, the game port must be reachable from the directory. Run `register-links.ps1 -ClientExe PATH` to open ZBattle II's `virtuanes://` browser links with your installed emulator. Hosting by direct address remains available with **List my game** cleared.
 
 ## Kaillera and movies
 
@@ -58,7 +58,7 @@ Run from the repository root.
 .\build.ps1 -Toolchain vc6 -EnglishPlugin path\to\English.vlp
 .\build.ps1 -Toolchain x86 -EnglishPlugin path\to\English.vlp
 .\build.ps1 -Toolchain x64 -EnglishPlugin path\to\English.vlp -Zlib path\to\zlibstatic.lib
-.\test-windows.ps1 -HostBuild vc6 -GuestBuild x64 -DirectoryExecutable path\to\virtuanet.exe
+.\test-windows.ps1 -HostBuild vc6 -GuestBuild x64 -DirectoryExecutable ..\ZBattle-II\target\release\zbattle-ii.exe
 ```
 
 For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Place the VirtuaNES 0.97 `English.vlp` beside the executable or pass it to `-EnglishPlugin`. To add Kaillera, use `-KailleraClient` with an architecture-matched `kailleraclient.dll`. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.

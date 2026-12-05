@@ -1,0 +1,22 @@
+{
+  "name": "virtuanes-k",
+  "version": "0.97.1",
+  "docs": {
+    "README.md": "README.md",
+    "RELEASE-NOTES.md": "RELEASE-NOTES.md",
+    "COPYING.txt": "COPYING.txt",
+    "ZLIB-LICENSE.txt": "ZLIB-LICENSE.txt",
+    "register-links.ps1": "register-links.ps1"
+  },
+  "targets": {
+    "windows-x86": {
+      "VirtuaNES-K.exe": "build/release/x86/VirtuaNES-K.exe"
+    },
+    "windows-x64": {
+      "VirtuaNES-K.exe": "build/release/x64/VirtuaNES-K.exe"
+    },
+    "windows-x86-vc6": {
+      "VirtuaNES-K.exe": "build/release/vc6/VirtuaNES-K.exe"
+    }
+  }
+}

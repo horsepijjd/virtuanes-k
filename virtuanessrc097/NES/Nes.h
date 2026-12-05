@@ -92,6 +92,8 @@ public:
 	void	EmulationCPU_BeforeNMI( INT cycles );
 
 	void	EmulateFrame( BOOL bDraw );
+	bool PreviewNetFrames(const DWORD* inputs, size_t count, vector<BYTE>& checkpoint);
+	bool IsNetPreview() const { return m_netPreview; }
 
 	// For NSF
 	void	EmulateNSF();
@@ -299,6 +301,7 @@ protected:
 	RENDERMETHOD	RenderMethod;
 
 	BOOL	m_bDiskThrottle;
+	bool m_netPreview;
 
 	SQWORD	base_cycles;
 	SQWORD	emul_cycles;

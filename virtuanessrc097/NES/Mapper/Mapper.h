@@ -80,10 +80,14 @@ public:
 	virtual	void	SaveState( LPBYTE p ) {}
 	virtual	void	LoadState( LPBYTE p ) {}
 
+	void SetRollbackSize(size_t bytes) { rollbackSize = bytes; }
+	size_t GetRollbackSize() const { return rollbackSize; }
+
 protected:
 	NES*	nes;
 
 private:
+	size_t rollbackSize;
 };
 
 // Create class instance
