@@ -1,6 +1,6 @@
 # VirtuaNES-K 0.97.1
 
-VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera, automatic movies, and chat. Windows builds target Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Place `English.vlp` beside the executable for English menus. To use Kaillera, add the architecture-matched `kailleraclient.dll` in the same directory. Use a separate directory for each player when running multiple copies on one PC.
+VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera, automatic movies, and chat. Windows builds target Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Each Windows ZIP includes `English.vlp` and the matching `kailleraclient.dll` beside the executable. Use a separate directory for each player when running multiple copies on one PC.
 
 ## Screenshots
 
@@ -42,7 +42,7 @@ The directory verifies listed games by connecting to the host's advertised TCP g
 
 ## Kaillera and movies
 
-Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
+Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The scanner includes iNES and NES 2.0 cartridges that use the original iNES mapper and ROM size fields. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
 
 Kaillera synchronizes the first player's battery save at multiplayer startup and allows the first player to load a synchronized save state during play. A one-player game uses the local save and controller. Set `KailleraTransferState=0` in the `[Netplay]` section of `VirtuaNES.ini` to decline state transfer. All players need a compatible VirtuaNES-K build and matching ROM data.
 
@@ -55,14 +55,16 @@ Automatic movies use the configured movie folder. A synchronized state load clos
 Run from the repository root.
 
 ```powershell
-.\build.ps1 -Toolchain vc6 -EnglishPlugin path\to\English.vlp
-.\build.ps1 -Toolchain x86 -EnglishPlugin path\to\English.vlp
-.\build.ps1 -Toolchain x64 -EnglishPlugin path\to\English.vlp -Zlib path\to\zlibstatic.lib
+.\build.ps1 -Toolchain vc6
+.\build.ps1 -Toolchain x86
+.\build.ps1 -Toolchain x64 -Zlib path\to\zlibstatic.lib
 .\test-windows.ps1 -HostBuild vc6 -GuestBuild x64 -DirectoryExecutable ..\ZBattle-II\target\release\zbattle-ii.exe
 ```
 
-For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Place the VirtuaNES 0.97 `English.vlp` beside the executable or pass it to `-EnglishPlugin`. To add Kaillera, use `-KailleraClient` with an architecture-matched `kailleraclient.dll`. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
+For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Use `-EnglishPlugin` or `-KailleraClient` to build with a replacement plug-in or architecture-matched client. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
 
 The Windows test uses a generated cartridge and saves screenshots of the running test windows. `-BrowserExe` accepts a Chromium-based browser executable for capturing the web and JSON listings. `-KailleraFixture` accepts a test DLL compiled from `tests/kaillera-fixture.cpp` with the guest build's architecture. The fixture exercises one- through four-player Kaillera sessions locally. `-KailleraBrowser` opens the installed Kaillera DLL. `-OriginalVirtuaNES` accepts a directory containing the stock VirtuaNES 0.97 executable and English language plug-in to test VMV playback against the original emulator.
 
-VirtuaNES is by Norix. See `COPYING.txt` or `virtuanessrc097/Doc/Copying.txt` for its GPL license. The release catalog extracted from `cheats.bml` includes ROM hashes and titles used for game identification.
+VirtuaNES is by Norix. See `COPYING.txt` or `virtuanessrc097/Doc/Copying.txt` for its GPL license. The catalog extracted from `cheats.bml` includes ROM hashes and titles used for game identification.
+
+The bundled plug-in is from the VirtuaNES 0.97 English release. The bundled Kaillera client is Open Kaillera n02 JUCE v0.18. [VirtuaNES 0.97](https://www.zophar.net/nes/virtuanes.html) · [Open Kaillera n02 JUCE v0.18](https://www.emu-france.com/news/78293-outil-open-kaillera-v0r6-2023-03-16-v0r7-p2p-2022-12-12-v0r8-juce-v0-18/)

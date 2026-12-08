@@ -5,18 +5,25 @@
     "README.md": "README.md",
     "RELEASE-NOTES.md": "RELEASE-NOTES.md",
     "COPYING.txt": "COPYING.txt",
+    "OPEN-KAILLERA-LICENSE.txt": "OPEN-KAILLERA-LICENSE.txt",
     "ZLIB-LICENSE.txt": "ZLIB-LICENSE.txt",
     "register-links.ps1": "register-links.ps1"
   },
   "targets": {
     "windows-x86": {
-      "VirtuaNES-K.exe": "build/release/x86/VirtuaNES-K.exe"
+      "VirtuaNES-K.exe": "build/release/x86/VirtuaNES-K.exe",
+      "English.vlp": "build/release/x86/English.vlp",
+      "kailleraclient.dll": "build/release/x86/kailleraclient.dll"
     },
     "windows-x64": {
-      "VirtuaNES-K.exe": "build/release/x64/VirtuaNES-K.exe"
+      "VirtuaNES-K.exe": "build/release/x64/VirtuaNES-K.exe",
+      "English.vlp": "build/release/x64/English.vlp",
+      "kailleraclient.dll": "build/release/x64/kailleraclient.dll"
     },
     "windows-x86-vc6": {
-      "VirtuaNES-K.exe": "build/release/vc6/VirtuaNES-K.exe"
+      "VirtuaNES-K.exe": "build/release/vc6/VirtuaNES-K.exe",
+      "English.vlp": "build/release/vc6/English.vlp",
+      "kailleraclient.dll": "build/release/vc6/kailleraclient.dll"
     }
   }
 }

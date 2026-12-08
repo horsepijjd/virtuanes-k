@@ -4,5 +4,7 @@
 - Publish and browse waiting games through the merged Rust ZBattle II directory. The host's advertised game port must accept the directory's verification connection.
 - Export movies with OpenDML AVI support, segmented legacy AVI, and configurable ACM audio lag correction.
 - Use a Matterbridge REST gateway for offline chat or as the host of a native netplay session.
+- List compatible NES 2.0 cartridges in Kaillera and direct netplay, with database titles when the ROM data matches.
+- Select the correct cartridge mapper in the VC6 build so games render correctly.
 
-Windows packages are available for modern x86, x64, and VC6 x86. Extract the selected ZIP to a writable folder. Supply your own ROMs, an optional English language plug-in, and the matching Kaillera client DLL if you use Kaillera. See [README](README.md) for setup.
+Windows packages are available for modern x86, x64, and VC6 x86. Each ZIP includes the English language plug-in and the architecture-matched Kaillera client. Extract the selected ZIP to a writable folder and supply your own ROMs. See [README](README.md) for setup.

@@ -8,6 +8,9 @@
 *.vmv
 *.vmv.chat
 *.vlp
+!/release-assets/English.vlp
+!/release-assets/x86/kailleraclient.dll
+!/release-assets/x64/kailleraclient.dll
 *.obj
 *.opt
 *.pdb

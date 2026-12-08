@@ -483,6 +483,40 @@ function Test-ZippedRom {
     } finally { Stop-Player $player }
 }
 
+function Test-CartridgeGraphics($Build) {
+    $case = (New-Item -ItemType Directory -Path "$work/cartridge-graphics-$Build").FullName
+    $rom = New-Fixture $case
+    $image = [IO.File]::ReadAllBytes($rom)
+    # Set the background palette, enable rendering, and display tile zero from CHR ROM.
+    [byte[]]$program = 0x78,0xd8,0xa2,0xff,0x9a,
+        0xa9,0,0x8d,0,0x20,0x8d,1,0x20,
+        0xa9,0x3f,0x8d,6,0x20,0xa9,0,0x8d,6,0x20,
+        0xa9,0x0f,0x8d,7,0x20,0xa9,0x21,0x8d,7,0x20,
+        0xa9,0,0x8d,6,0x20,0x8d,6,0x20,0x8d,5,0x20,0x8d,5,0x20,
+        0xa9,8,0x8d,1,0x20,0x4c,0x34,0x80
+    [Array]::Copy($program, 0, $image, 16, $program.Length)
+    for ($row = 0; $row -lt 8; $row++) { $image[16 + 16384 + $row] = 0xaa }
+    [IO.File]::WriteAllBytes($rom, $image)
+
+    $player = Start-Player $case $Build $rom 0 (Free-Port)
+    try {
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        Start-Sleep -Milliseconds 800
+        [VirtuaTest]::Command($window, 0x900c)
+        $snapshot = Wait-For 'a cartridge graphics snapshot' { Find-File $case '*.bmp' }
+        $screen = [Drawing.Bitmap]::new($snapshot)
+        try {
+            $left = $screen.GetPixel(32, 100).ToArgb()
+            $right = $screen.GetPixel(33, 100).ToArgb()
+            $blue = [Drawing.Color]::FromArgb(96, 160, 255).ToArgb()
+            if ($left -eq $right -or ($left -ne $blue -and $right -ne $blue)) {
+                throw "$Build did not render the tile from cartridge CHR ROM"
+            }
+        } finally { $screen.Dispose() }
+        Write-Output "PASS $Build renders cartridge CHR ROM with mapper 0"
+    } finally { Stop-Player $player }
+}
+
 function Test-OfflineMovie {
     $case = (New-Item -ItemType Directory -Path "$work/offline-chat").FullName
     $rom = New-Fixture $case
@@ -680,7 +714,10 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
     if (!$Browser -and $SessionPlayers -eq 2 -and (Test-Path -LiteralPath $KnownRom)) {
         $known = (New-Item -ItemType Directory -Path "$case/known-title").FullName
         $folder = (New-Item -ItemType Directory -Path "$known/roms").FullName
-        Copy-Item -LiteralPath $KnownRom -Destination "$folder/Renamed.nes"
+        $image = [IO.File]::ReadAllBytes($KnownRom)
+        $image[7] = ($image[7] -band 0xf3) -bor 8
+        [Array]::Clear($image, 8, 8)
+        [IO.File]::WriteAllBytes("$folder/Renamed.nes", $image)
         $player = Start-Player $known $GuestBuild '' $directoryPort (Free-Port) 0 $Fixture
         try {
             $window = Find-Window $player 'VirtuaNES-K'
@@ -689,7 +726,7 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
             [void](Wait-For 'known ROM movie' { Find-File $known '*.vmv' })
             if ((Get-Content -Raw "$known/kaillera-fixture-title.txt") -ne 'Mario Bros. (World)') { throw 'Compiled database did not recognize the renamed cartridge' }
             [VirtuaTest]::Capture(@($window), "$case/03-known-rom-title.png")
-            Write-Output 'PASS compiled SHA-256 title for a renamed cartridge'
+            Write-Output 'PASS compiled SHA-256 title and Kaillera startup for a renamed NES 2.0 cartridge'
         } finally { Stop-Player $player }
     }
 }
@@ -711,9 +748,18 @@ function Test-RomCache($Fixture) {
     $folder = (New-Item -ItemType Directory -Path "$case/roms/nested" -Force).FullName
     $rom = New-Fixture $folder
     foreach ($name in 'Kept','Changed','Removed') { Copy-Item -LiteralPath $rom -Destination "$folder/$name.nes" }
+    $image = [IO.File]::ReadAllBytes($rom)
+    $image[7] = $image[7] -bor 8
+    $image[12] = 2
+    [IO.File]::WriteAllBytes("$folder/Nes2.nes", $image)
+    Compress-Archive -LiteralPath "$folder/Nes2.nes" -DestinationPath "$folder/Nes2.zip"
+    $image[9] = 1
+    [IO.File]::WriteAllBytes("$folder/ExtendedSize.nes", $image)
     New-Item -ItemType File -Path "$case/kaillera-fixture-list-only.txt" | Out-Null
     $first = @(Read-KailleraCatalog $case $Fixture 'first')
-    if ($first.Count -ne 4 -or !(Test-Path -LiteralPath "$case/rom-list.cache")) { throw 'The initial ROM cache is incomplete' }
+    if ($first.Count -ne 6 -or !(Test-Path -LiteralPath "$case/rom-list.cache")) { throw 'The initial ROM cache is incomplete' }
+    $nes2 = @($first | Where-Object { $_ -match '^Nes2\.(nes|zip) \[[0-9A-F]{8}\]$' })
+    if ($nes2.Count -ne 2 -or $first -like 'ExtendedSize.nes *') { throw 'The catalog did not recognize the supported NES 2.0 layouts' }
     $kept = $first | Where-Object { $_ -like 'Kept.nes *' }
     $oldTitle = $first | Where-Object { $_ -like 'Changed.nes *' }
     $bytes = [IO.File]::ReadAllBytes("$folder/Changed.nes")
@@ -725,7 +771,7 @@ function Test-RomCache($Fixture) {
     try {
         $next = @(Read-KailleraCatalog $case $Fixture 'updated')
         $newTitle = $next | Where-Object { $_ -like 'Changed.nes *' }
-        if ($next.Count -ne 4 -or $next -notcontains $kept -or !$newTitle -or $newTitle -eq $oldTitle -or
+        if ($next.Count -ne 6 -or $next -notcontains $kept -or !$newTitle -or $newTitle -eq $oldTitle -or
             $next -like 'Removed.nes *' -or !($next -like 'Added.nes *')) { throw 'The ROM cache did not reuse, rescan, add, and remove the expected entries' }
         $time = (Get-Item -LiteralPath "$case/rom-list.cache").LastWriteTimeUtc
         $again = @(Read-KailleraCatalog $case $Fixture 'unchanged')
@@ -1026,6 +1072,10 @@ $failures = @()
 $webEvidence = $null
 try {
     [void](Wait-For 'ZBattle II to listen' { try { (Read-Listing $directoryPort) -eq "END`n" } catch { $false } })
+    foreach ($build in @($HostBuild, $GuestBuild) | Select-Object -Unique) {
+        try { Test-CartridgeGraphics $build }
+        catch { $failures += "Cartridge graphics ($build) - $_"; Write-Warning $failures[-1] }
+    }
     try { Test-ZippedRom }
     catch { $failures += "ZIP load - $_"; Write-Warning $failures[-1] }
     try { Test-OfflineMovie }

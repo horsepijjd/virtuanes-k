@@ -346,10 +346,11 @@
 //////////////////////////////////////////////////////////////////////////
 // Mapper Factory
 //////////////////////////////////////////////////////////////////////////
+// Construct each concrete mapper at the call site. VC6 can merge factory
+// specializations when the mapper type is absent from the function parameters.
 template<class T>
-static Mapper* NewMapper(NES* parent)
+static Mapper* RegisterMapper(T* mapper)
 {
-	T* mapper = new T(parent);
 	mapper->SetRollbackSize(sizeof(T));
 	return mapper;
 }
@@ -358,309 +359,309 @@ Mapper*	CreateMapper( NES* parent, INT no )
 {
 	switch( no ) {
 		case	0:
-			return NewMapper<Mapper000>(parent);
+			return RegisterMapper(new Mapper000(parent));
 		case	1:
-			return NewMapper<Mapper001>(parent);
+			return RegisterMapper(new Mapper001(parent));
 		case	2:
-			return NewMapper<Mapper002>(parent);
+			return RegisterMapper(new Mapper002(parent));
 		case	3:
-			return NewMapper<Mapper003>(parent);
+			return RegisterMapper(new Mapper003(parent));
 		case	4:
-			return NewMapper<Mapper004>(parent);
+			return RegisterMapper(new Mapper004(parent));
 		case	5:
-			return NewMapper<Mapper005>(parent);
+			return RegisterMapper(new Mapper005(parent));
 		case	6:
-			return NewMapper<Mapper006>(parent);
+			return RegisterMapper(new Mapper006(parent));
 		case	7:
-			return NewMapper<Mapper007>(parent);
+			return RegisterMapper(new Mapper007(parent));
 		case	8:
-			return NewMapper<Mapper008>(parent);
+			return RegisterMapper(new Mapper008(parent));
 		case	9:
-			return NewMapper<Mapper009>(parent);
+			return RegisterMapper(new Mapper009(parent));
 		case	10:
-			return NewMapper<Mapper010>(parent);
+			return RegisterMapper(new Mapper010(parent));
 		case	11:
-			return NewMapper<Mapper011>(parent);
+			return RegisterMapper(new Mapper011(parent));
 		case	13:
-			return NewMapper<Mapper013>(parent);
+			return RegisterMapper(new Mapper013(parent));
 		case	15:
-			return NewMapper<Mapper015>(parent);
+			return RegisterMapper(new Mapper015(parent));
 		case	16:
-			return NewMapper<Mapper016>(parent);
+			return RegisterMapper(new Mapper016(parent));
 		case	17:
-			return NewMapper<Mapper017>(parent);
+			return RegisterMapper(new Mapper017(parent));
 		case	18:
-			return NewMapper<Mapper018>(parent);
+			return RegisterMapper(new Mapper018(parent));
 		case	19:
-			return NewMapper<Mapper019>(parent);
+			return RegisterMapper(new Mapper019(parent));
 		case	20:
-			return NewMapper<Mapper020>(parent);
+			return RegisterMapper(new Mapper020(parent));
 		case	21:
-			return NewMapper<Mapper021>(parent);
+			return RegisterMapper(new Mapper021(parent));
 		case	22:
-			return NewMapper<Mapper022>(parent);
+			return RegisterMapper(new Mapper022(parent));
 		case	23:
-			return NewMapper<Mapper023>(parent);
+			return RegisterMapper(new Mapper023(parent));
 		case	24:
-			return NewMapper<Mapper024>(parent);
+			return RegisterMapper(new Mapper024(parent));
 		case	25:
-			return NewMapper<Mapper025>(parent);
+			return RegisterMapper(new Mapper025(parent));
 		case	26:
-			return NewMapper<Mapper026>(parent);
+			return RegisterMapper(new Mapper026(parent));
 		case	32:
-			return NewMapper<Mapper032>(parent);
+			return RegisterMapper(new Mapper032(parent));
 		case	33:
-			return NewMapper<Mapper033>(parent);
+			return RegisterMapper(new Mapper033(parent));
 		case	34:
-			return NewMapper<Mapper034>(parent);
+			return RegisterMapper(new Mapper034(parent));
 		case	40:
-			return NewMapper<Mapper040>(parent);
+			return RegisterMapper(new Mapper040(parent));
 		case	41:
-			return NewMapper<Mapper041>(parent);
+			return RegisterMapper(new Mapper041(parent));
 		case	42:
-			return NewMapper<Mapper042>(parent);
+			return RegisterMapper(new Mapper042(parent));
 		case	43:
-			return NewMapper<Mapper043>(parent);
+			return RegisterMapper(new Mapper043(parent));
 		case	48:
-			return NewMapper<Mapper048>(parent);
+			return RegisterMapper(new Mapper048(parent));
 		case	64:
-			return NewMapper<Mapper064>(parent);
+			return RegisterMapper(new Mapper064(parent));
 		case	65:
-			return NewMapper<Mapper065>(parent);
+			return RegisterMapper(new Mapper065(parent));
 		case	66:
-			return NewMapper<Mapper066>(parent);
+			return RegisterMapper(new Mapper066(parent));
 		case	67:
-			return NewMapper<Mapper067>(parent);
+			return RegisterMapper(new Mapper067(parent));
 		case	68:
-			return NewMapper<Mapper068>(parent);
+			return RegisterMapper(new Mapper068(parent));
 		case	69:
-			return NewMapper<Mapper069>(parent);
+			return RegisterMapper(new Mapper069(parent));
 		case	70:
-			return NewMapper<Mapper070>(parent);
+			return RegisterMapper(new Mapper070(parent));
 		case	71:
-			return NewMapper<Mapper071>(parent);
+			return RegisterMapper(new Mapper071(parent));
 		case	72:
-			return NewMapper<Mapper072>(parent);
+			return RegisterMapper(new Mapper072(parent));
 		case	73:
-			return NewMapper<Mapper073>(parent);
+			return RegisterMapper(new Mapper073(parent));
 		case	75:
-			return NewMapper<Mapper075>(parent);
+			return RegisterMapper(new Mapper075(parent));
 		case	76:
-			return NewMapper<Mapper076>(parent);
+			return RegisterMapper(new Mapper076(parent));
 		case	77:
-			return NewMapper<Mapper077>(parent);
+			return RegisterMapper(new Mapper077(parent));
 		case	78:
-			return NewMapper<Mapper078>(parent);
+			return RegisterMapper(new Mapper078(parent));
 		case	79:
-			return NewMapper<Mapper079>(parent);
+			return RegisterMapper(new Mapper079(parent));
 		case	80:
-			return NewMapper<Mapper080>(parent);
+			return RegisterMapper(new Mapper080(parent));
 		case	82:
-			return NewMapper<Mapper082>(parent);
+			return RegisterMapper(new Mapper082(parent));
 		case	83:
-			return NewMapper<Mapper083>(parent);
+			return RegisterMapper(new Mapper083(parent));
 		case	85:
-			return NewMapper<Mapper085>(parent);
+			return RegisterMapper(new Mapper085(parent));
 		case	86:
-			return NewMapper<Mapper086>(parent);
+			return RegisterMapper(new Mapper086(parent));
 		case	87:
-			return NewMapper<Mapper087>(parent);
+			return RegisterMapper(new Mapper087(parent));
 		case	88:
-			return NewMapper<Mapper088>(parent);
+			return RegisterMapper(new Mapper088(parent));
 		case	89:
-			return NewMapper<Mapper089>(parent);
+			return RegisterMapper(new Mapper089(parent));
 		case	90:
-			return NewMapper<Mapper090>(parent);
+			return RegisterMapper(new Mapper090(parent));
 		case	91:
-			return NewMapper<Mapper091>(parent);
+			return RegisterMapper(new Mapper091(parent));
 		case	92:
-			return NewMapper<Mapper092>(parent);
+			return RegisterMapper(new Mapper092(parent));
 		case	93:
-			return NewMapper<Mapper093>(parent);
+			return RegisterMapper(new Mapper093(parent));
 		case	94:
-			return NewMapper<Mapper094>(parent);
+			return RegisterMapper(new Mapper094(parent));
 		case	95:
-			return NewMapper<Mapper095>(parent);
+			return RegisterMapper(new Mapper095(parent));
 		case	96:
-			return NewMapper<Mapper096>(parent);
+			return RegisterMapper(new Mapper096(parent));
 		case	97:
-			return NewMapper<Mapper097>(parent);
+			return RegisterMapper(new Mapper097(parent));
 		case	100:
-			return NewMapper<Mapper100>(parent);
+			return RegisterMapper(new Mapper100(parent));
 		case	101:
-			return NewMapper<Mapper101>(parent);
+			return RegisterMapper(new Mapper101(parent));
 		case	107:
-			return NewMapper<Mapper107>(parent);
+			return RegisterMapper(new Mapper107(parent));
 		case	113:
-			return NewMapper<Mapper113>(parent);
+			return RegisterMapper(new Mapper113(parent));
 		case	118:
-			return NewMapper<Mapper118>(parent);
+			return RegisterMapper(new Mapper118(parent));
 		case	119:
-			return NewMapper<Mapper119>(parent);
+			return RegisterMapper(new Mapper119(parent));
 		case	122:
 		case	184:
-			return NewMapper<Mapper122>(parent);
+			return RegisterMapper(new Mapper122(parent));
 		case	180:
-			return NewMapper<Mapper180>(parent);
+			return RegisterMapper(new Mapper180(parent));
 		case	181:
-			return NewMapper<Mapper181>(parent);
+			return RegisterMapper(new Mapper181(parent));
 		case	185:
-			return NewMapper<Mapper185>(parent);
+			return RegisterMapper(new Mapper185(parent));
 		case	187:
-			return NewMapper<Mapper187>(parent);
+			return RegisterMapper(new Mapper187(parent));
 		case	188:
-			return NewMapper<Mapper188>(parent);
+			return RegisterMapper(new Mapper188(parent));
 		case	189:
-			return NewMapper<Mapper189>(parent);
+			return RegisterMapper(new Mapper189(parent));
 		case	243:
-			return NewMapper<Mapper243>(parent);
+			return RegisterMapper(new Mapper243(parent));
 		case	0x100:
-			return NewMapper<MapperNSF>(parent);
+			return RegisterMapper(new MapperNSF(parent));
 
 		case	44:
-			return NewMapper<Mapper044>(parent);
+			return RegisterMapper(new Mapper044(parent));
 		case	45:
-			return NewMapper<Mapper045>(parent);
+			return RegisterMapper(new Mapper045(parent));
 		case	46:
-			return NewMapper<Mapper046>(parent);
+			return RegisterMapper(new Mapper046(parent));
 		case	47:
-			return NewMapper<Mapper047>(parent);
+			return RegisterMapper(new Mapper047(parent));
 		case	50:
-			return NewMapper<Mapper050>(parent);
+			return RegisterMapper(new Mapper050(parent));
 		case	51:
-			return NewMapper<Mapper051>(parent);
+			return RegisterMapper(new Mapper051(parent));
 		case	57:
-			return NewMapper<Mapper057>(parent);
+			return RegisterMapper(new Mapper057(parent));
 		case	58:
-			return NewMapper<Mapper058>(parent);
+			return RegisterMapper(new Mapper058(parent));
 		case	60:
-			return NewMapper<Mapper060>(parent);
+			return RegisterMapper(new Mapper060(parent));
 		case	62:
-			return NewMapper<Mapper062>(parent);
+			return RegisterMapper(new Mapper062(parent));
 		case	74:
-			return NewMapper<Mapper074>(parent);
+			return RegisterMapper(new Mapper074(parent));
 		case	105:
-			return NewMapper<Mapper105>(parent);
+			return RegisterMapper(new Mapper105(parent));
 		case	108:
-			return NewMapper<Mapper108>(parent);
+			return RegisterMapper(new Mapper108(parent));
 		case	109:
-			return NewMapper<Mapper109>(parent);
+			return RegisterMapper(new Mapper109(parent));
 		case	110:
-			return NewMapper<Mapper110>(parent);
+			return RegisterMapper(new Mapper110(parent));
 		case	112:
-			return NewMapper<Mapper112>(parent);
+			return RegisterMapper(new Mapper112(parent));
 		case	114:
-			return NewMapper<Mapper114>(parent);
+			return RegisterMapper(new Mapper114(parent));
 		case	115:
-			return NewMapper<Mapper115>(parent);
+			return RegisterMapper(new Mapper115(parent));
 		case	116:
-			return NewMapper<Mapper116>(parent);
+			return RegisterMapper(new Mapper116(parent));
 		case	117:
-			return NewMapper<Mapper117>(parent);
+			return RegisterMapper(new Mapper117(parent));
 		case	133:
-			return NewMapper<Mapper133>(parent);
+			return RegisterMapper(new Mapper133(parent));
 		case	134:
-			return NewMapper<Mapper134>(parent);
+			return RegisterMapper(new Mapper134(parent));
 		case	135:
-			return NewMapper<Mapper135>(parent);
+			return RegisterMapper(new Mapper135(parent));
 		case	140:
-			return NewMapper<Mapper140>(parent);
+			return RegisterMapper(new Mapper140(parent));
 		case	142:
-			return NewMapper<Mapper142>(parent);
+			return RegisterMapper(new Mapper142(parent));
 		case	160:
-			return NewMapper<Mapper160>(parent);
+			return RegisterMapper(new Mapper160(parent));
 		case	182:
-			return NewMapper<Mapper182>(parent);
+			return RegisterMapper(new Mapper182(parent));
 		case	183:
-			return NewMapper<Mapper183>(parent);
+			return RegisterMapper(new Mapper183(parent));
 		case	190:
-			return NewMapper<Mapper190>(parent);
+			return RegisterMapper(new Mapper190(parent));
 		case	191:
-			return NewMapper<Mapper191>(parent);
+			return RegisterMapper(new Mapper191(parent));
 		case	193:
-			return NewMapper<Mapper193>(parent);
+			return RegisterMapper(new Mapper193(parent));
 		case	194:
-			return NewMapper<Mapper194>(parent);
+			return RegisterMapper(new Mapper194(parent));
 		case	198:
-			return NewMapper<Mapper198>(parent);
+			return RegisterMapper(new Mapper198(parent));
 		case	222:
-			return NewMapper<Mapper222>(parent);
+			return RegisterMapper(new Mapper222(parent));
 		case	225:
-			return NewMapper<Mapper225>(parent);
+			return RegisterMapper(new Mapper225(parent));
 		case	226:
-			return NewMapper<Mapper226>(parent);
+			return RegisterMapper(new Mapper226(parent));
 		case	227:
-			return NewMapper<Mapper227>(parent);
+			return RegisterMapper(new Mapper227(parent));
 		case	228:
-			return NewMapper<Mapper228>(parent);
+			return RegisterMapper(new Mapper228(parent));
 		case	229:
-			return NewMapper<Mapper229>(parent);
+			return RegisterMapper(new Mapper229(parent));
 		case	230:
-			return NewMapper<Mapper230>(parent);
+			return RegisterMapper(new Mapper230(parent));
 		case	231:
-			return NewMapper<Mapper231>(parent);
+			return RegisterMapper(new Mapper231(parent));
 		case	232:
-			return NewMapper<Mapper232>(parent);
+			return RegisterMapper(new Mapper232(parent));
 		case	233:
-			return NewMapper<Mapper233>(parent);
+			return RegisterMapper(new Mapper233(parent));
 		case	234:
-			return NewMapper<Mapper234>(parent);
+			return RegisterMapper(new Mapper234(parent));
 		case	235:
-			return NewMapper<Mapper235>(parent);
+			return RegisterMapper(new Mapper235(parent));
 		case	236:
-			return NewMapper<Mapper236>(parent);
+			return RegisterMapper(new Mapper236(parent));
 		case	240:
-			return NewMapper<Mapper240>(parent);
+			return RegisterMapper(new Mapper240(parent));
 		case	241:
-			return NewMapper<Mapper241>(parent);
+			return RegisterMapper(new Mapper241(parent));
 		case	242:
-			return NewMapper<Mapper242>(parent);
+			return RegisterMapper(new Mapper242(parent));
 		case	244:
-			return NewMapper<Mapper244>(parent);
+			return RegisterMapper(new Mapper244(parent));
 		case	245:
-			return NewMapper<Mapper245>(parent);
+			return RegisterMapper(new Mapper245(parent));
 		case	246:
-			return NewMapper<Mapper246>(parent);
+			return RegisterMapper(new Mapper246(parent));
 		case	248:
-			return NewMapper<Mapper248>(parent);
+			return RegisterMapper(new Mapper248(parent));
 		case	249:
-			return NewMapper<Mapper249>(parent);
+			return RegisterMapper(new Mapper249(parent));
 		case	251:
-			return NewMapper<Mapper251>(parent);
+			return RegisterMapper(new Mapper251(parent));
 		case	252:
-			return NewMapper<Mapper252>(parent);
+			return RegisterMapper(new Mapper252(parent));
 		case	254:
-			return NewMapper<Mapper254>(parent);
+			return RegisterMapper(new Mapper254(parent));
 		case	255:
-			return NewMapper<Mapper255>(parent);
+			return RegisterMapper(new Mapper255(parent));
 
 		case	99:
-			return NewMapper<Mapper099>(parent);
+			return RegisterMapper(new Mapper099(parent));
 		case	151:
-			return NewMapper<Mapper151>(parent);
+			return RegisterMapper(new Mapper151(parent));
 
 		case	12:
-			return NewMapper<Mapper012>(parent);
+			return RegisterMapper(new Mapper012(parent));
 
 		case	200:
-			return NewMapper<Mapper200>(parent);
+			return RegisterMapper(new Mapper200(parent));
 		case	201:
-			return NewMapper<Mapper201>(parent);
+			return RegisterMapper(new Mapper201(parent));
 		case	202:
-			return NewMapper<Mapper202>(parent);
+			return RegisterMapper(new Mapper202(parent));
 
 		case	61:
-			return NewMapper<Mapper061>(parent);
+			return RegisterMapper(new Mapper061(parent));
 
 		case	27:
-			return NewMapper<Mapper027>(parent);
+			return RegisterMapper(new Mapper027(parent));
 
 		case	164:
-			return NewMapper<Mapper164>(parent);
+			return RegisterMapper(new Mapper164(parent));
 		case	165:
-			return NewMapper<Mapper165>(parent);
+			return RegisterMapper(new Mapper165(parent));
 		case	167:
-			return NewMapper<Mapper167>(parent);
+			return RegisterMapper(new Mapper167(parent));
 
 		default:
 			break;

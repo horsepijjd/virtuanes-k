@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -13,20 +14,44 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 
 
+def pe_machine(path):
+    with path.open("rb") as file:
+        header = file.read(64)
+        if len(header) == 64 and header[:2] == b"MZ":
+            file.seek(struct.unpack_from("<I", header, 60)[0])
+            signature = file.read(6)
+            if len(signature) == 6 and signature[:4] == b"PE\0\0":
+                return struct.unpack_from("<H", signature, 4)[0]
+    raise SystemExit(f"Invalid Windows binary: {path}")
+
+
 def package(target, output):
     release = json.loads((ROOT / "release-files.json").read_text(encoding="utf-8"))
     version = release["version"]
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME") != f"v{version}":
         raise SystemExit(f"Expected release tag v{version}")
+    files = {**release["docs"], **release["targets"][target]}
+    for source in files.values():
+        if not (ROOT / source).is_file():
+            raise SystemExit(f"Missing release file: {source}")
+    if target.startswith("windows"):
+        machine = 0x8664 if target == "windows-x64" else 0x014C
+        for name in ("VirtuaNES-K.exe", "kailleraclient.dll"):
+            if pe_machine(ROOT / files[name]) != machine:
+                raise SystemExit(f"{files[name]} has the wrong architecture for {target}")
     base = f"{release['name']}-v{version}-{target}"
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    changes = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT)
+    build_info = f"Source revision: {revision}\n"
+    if changes:
+        build_info += "Source includes working tree changes\n"
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp) / base
         folder.mkdir()
         (folder / "BUILD-INFO.txt").write_text(
-            f"Source revision: {revision}\nTarget: {target}\n", encoding="utf-8")
-        for asset, source in (release["docs"] | release["targets"][target]).items():
+            build_info + f"Target: {target}\n", encoding="utf-8")
+        for asset, source in files.items():
             dest = folder / asset
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / source, dest)

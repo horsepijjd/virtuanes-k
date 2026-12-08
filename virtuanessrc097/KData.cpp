@@ -48,10 +48,12 @@ bool Hash(const BYTE* bytes, DWORD size, BYTE digest[32]) {
 }
 
 bool Image(KBytes& image, size_t& offset, size_t& size) {
-    if (image.size() < 16 || memcmp(&image[0], "NES\x1a", 4) || !image[4] || (image[7] & 0x0c) == 8)
-        return false;
-    offset = (image[6] & 4) ? 528 : 16;
-    size = image[4] * 16384UL + image[5] * 8192UL;
+    NESHEADER header;
+    if (image.size() < sizeof(header) || memcmp(&image[0], "NES\x1a", 4)) return false;
+    memcpy(&header, &image[0], sizeof(header));
+    if (!header.PRG_PAGE_SIZE || (header.IsNes2() && !header.HasLegacyLayout())) return false;
+    offset = sizeof(header) + ((header.control1 & ROM::ROM_TRAINER) ? 512 : 0);
+    size = header.PRG_PAGE_SIZE * 16384UL + header.CHR_PAGE_SIZE * 8192UL;
     return image.size() >= offset + size;
 }
 
@@ -131,7 +133,7 @@ struct CachedRom {
 };
 
 typedef std::map<std::string, CachedRom> RomCache;
-const char romCacheTag[] = "VNKROM1";
+const char romCacheTag[] = "VNKROM2";
 const size_t maximumCacheEntries = 32768;
 
 std::string RomFolder() {

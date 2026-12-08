@@ -139,6 +139,8 @@ LONG	FileSize;
 		if( header.ID[0] == 'N' && header.ID[1] == 'E'
 		 && header.ID[2] == 'S' && header.ID[3] == 0x1A ) {
 		// ïÅí ÇÃNESÉtÉ@ÉCÉã
+			if (header.IsNes2() && !header.HasLegacyLayout())
+				throw CApp::GetErrorString(IDS_ERROR_UNSUPPORTFORMAT);
 			PRGsize = (LONG)header.PRG_PAGE_SIZE*0x4000;
 			CHRsize = (LONG)header.CHR_PAGE_SIZE*0x2000;
 			PRGoffset = sizeof(NESHEADER);
@@ -430,6 +432,7 @@ NESHEADER	header;
 
 	if( header.ID[0] == 'N' && header.ID[1] == 'E'
 	 && header.ID[2] == 'S' && header.ID[3] == 0x1A ) {
+		if (header.IsNes2()) return header.HasLegacyLayout() ? 0 : IDS_ERROR_UNSUPPORTFORMAT;
 		for( INT i = 0; i < 8; i++ ) {
 			if( header.reserved[i] )
 				return	IDS_ERROR_ILLEGALHEADER;
@@ -458,6 +461,7 @@ NESHEADER	header;
 			DWORD expected = sizeof(NESHEADER) + (header.control1 & ROM_TRAINER ? 512 : 0)
 				+ header.PRG_PAGE_SIZE * 0x4000UL + header.CHR_PAGE_SIZE * 0x2000UL;
 			if (!header.PRG_PAGE_SIZE || expected > (DWORD)size) return IDS_ERROR_READ;
+			if (header.IsNes2()) return header.HasLegacyLayout() ? 0 : IDS_ERROR_UNSUPPORTFORMAT;
 			if (lstrcmpi(PathFindExtension(fname), ".zip") != 0) {
 				for (INT i = 0; i < 8; ++i) if (header.reserved[i]) return IDS_ERROR_ILLEGALHEADER;
 			}

@@ -76,6 +76,12 @@ if ($LASTEXITCODE -ne 0) { throw "$Toolchain build failed ($LASTEXITCODE)." }
 if (!$KailleraClient) {
     $client = if ($arch -eq 'x64') { 'kailleraclient.dll' } else { 'kailleraclient32.dll' }
     $KailleraClient = "$PSScriptRoot/$client"
+    if (!(Test-Path -LiteralPath $KailleraClient)) {
+        $KailleraClient = "$PSScriptRoot/release-assets/$arch/kailleraclient.dll"
+    }
+}
+if ($EnglishPlugin -eq "$PSScriptRoot/English.vlp" -and !(Test-Path -LiteralPath $EnglishPlugin)) {
+    $EnglishPlugin = "$PSScriptRoot/release-assets/English.vlp"
 }
 if (Test-Path -LiteralPath $KailleraClient) { Copy-Item -LiteralPath $KailleraClient -Destination "$output/kailleraclient.dll" }
 if (Test-Path -LiteralPath $EnglishPlugin) { Copy-Item -LiteralPath $EnglishPlugin -Destination "$output/English.vlp" }

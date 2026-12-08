@@ -24,6 +24,15 @@ typedef	struct	tagNESHEADER {
 	BYTE	control1;
 	BYTE	control2;
 	BYTE	reserved[8];
+
+	bool IsNes2() const { return (control2 & 0x0c) == 8; }
+	bool HasLegacyLayout() const {
+		// The loader uses 8-bit mapper numbers and iNES PRG/CHR page counts.
+		// Mapper 20 is reserved for FDS in VirtuaNES.
+		const int mapper = (control1 >> 4) | (control2 & 0xf0);
+		return !(reserved[0] & 0x0f) && !reserved[1] && !(control2 & 2) &&
+		       !(reserved[6] & 3) && mapper != 20;
+	}
 } NESHEADER;
 
 typedef	struct	tagNSFHEADER {
