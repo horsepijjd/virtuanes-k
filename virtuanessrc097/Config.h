@@ -671,9 +671,12 @@ class	CCfgNetPlay
 {
 public:
 	RECT	rcChatPos;
-	BOOL bKRom, bKState, bKailleraState, bKSameDelay, bKBackBuffer;
-	INT nKHostDelay, nKGuestDelay, nKMaxPlayers;
+	BOOL bKRom, bKState, bKailleraState, bKSameDelay, bKBackBuffer, bKForceEncryption;
+	INT nKHostDelay, nKGuestDelay, nKMaxPlayers, nKEncryption;
+	BOOL bKUdp, bKDirectoryTls;
+	DWORD dwKPreferredCiphers, dwKDisallowedCiphers, dwKPreferredGroups, dwKDisallowedGroups;
 	CHAR szKDirectory[128];
+	CHAR szKCertificate[_MAX_PATH+1], szKPrivateKey[_MAX_PATH+1];
 
 	INT	nRecentPort, nRecentHost;
 	CHAR	szRecentPort[16][_MAX_PATH+1];
@@ -690,7 +693,12 @@ public:
 		bKBackBuffer = FALSE;
 		nKHostDelay = nKGuestDelay = -1;
 		nKMaxPlayers = 4;
+		nKEncryption = 2;
+		bKForceEncryption = FALSE;
+		bKUdp = bKDirectoryTls = FALSE;
+		dwKPreferredCiphers = dwKDisallowedCiphers = dwKPreferredGroups = dwKDisallowedGroups = 0;
 		szKDirectory[0] = 0;
+		szKCertificate[0] = szKPrivateKey[0] = 0;
 
 		for( INT i = 0; i < 16; i++ ) {
 			szRecentPort[i][0] = '\0';

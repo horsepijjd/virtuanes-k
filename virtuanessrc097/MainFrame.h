@@ -128,6 +128,7 @@ protected:
 	WNDCMD		OnMovieCfg( WNDCMDPARAM );
 	WNDCMD OnKMovieCfg(WNDCMDPARAM);
 	WNDCMD OnKChatWindow(WNDCMDPARAM);
+	WNDCMD OnKNetSecurity(WNDCMDPARAM);
 	WNDCMD OnKBridgeConfig(WNDCMDPARAM);
 	void UpdateBridgeMode();
 	void ShowOfflineChatLine(const std::string& line);
@@ -157,7 +158,7 @@ protected:
 
 	// Command line
 	CHAR	m_szCommandLine[_MAX_PATH];
-	void OpenNetPlay(const char* joinAddress);
+	void OpenNetPlay(const char* joinAddress, int linkTransport = -1);
 
 	// Window activate flags
 	BOOL	m_bActivate;

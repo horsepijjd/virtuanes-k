@@ -14,7 +14,9 @@ param(
     [switch]$SpectatorsOnly,
     [switch]$DeferredHostOnly,
     [switch]$BackBuffer,
-    [switch]$RollbackOnly
+    [switch]$RollbackOnly,
+    [switch]$UdpNetplay,
+    [switch]$SecureBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -122,6 +124,10 @@ public static class VirtuaTest {
     }
     public static bool MenuEnabled(IntPtr hwnd, uint command) {
         return (GetMenuState(FindMenu(hwnd, GetMenu(hwnd), command), command, 0) & 3) == 0;
+    }
+    public static bool Fits(IntPtr hwnd, int width, int height) {
+        Rect rect;
+        return GetWindowRect(hwnd, out rect) && rect.right - rect.left <= width && rect.bottom - rect.top <= height;
     }
     public static void SetText(IntPtr dialog, int field, string text) { SendMessage(GetDlgItem(dialog, field), 0x0c, IntPtr.Zero, text); }
     public static void SetFileName(IntPtr dialog, string path) {
@@ -346,7 +352,11 @@ function Find-Window($Process, $Title) {
     }
 }
 
-function Free-Port {
+function Free-Port([switch]$Udp) {
+    if ($Udp) {
+        $probe = [Net.Sockets.UdpClient]::new([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, 0))
+        try { return $probe.Client.LocalEndPoint.Port } finally { $probe.Dispose() }
+    }
     $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $probe.Start()
     try { $probe.LocalEndpoint.Port } finally { $probe.Stop() }
@@ -367,10 +377,11 @@ function New-Fixture($Folder) {
 
 function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0, $Fixture = '', $ShowChat = 1, $ChatWindow = 0, $LiveChat = 1, $FourPlayer = 1) {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
+    $buildFolder = if ($SecureBuild) { "$PSScriptRoot/build/secure/$Build" } else { "$PSScriptRoot/build/$Build" }
     foreach ($file in 'VirtuaNES-K.exe','English.vlp') {
-        Copy-Item -LiteralPath "$PSScriptRoot/build/$Build/$file" -Destination $Folder
+        Copy-Item -LiteralPath "$buildFolder/$file" -Destination $Folder
     }
-    $dll = "$PSScriptRoot/build/$Build/kailleraclient.dll"
+    $dll = "$buildFolder/kailleraclient.dll"
     if (Test-Path -LiteralPath $dll) { Copy-Item -LiteralPath $dll -Destination $Folder }
     if ($Fixture) { Copy-Item -LiteralPath $Fixture -Destination "$Folder/kailleraclient.dll" -Force }
     @"
@@ -425,7 +436,7 @@ function Read-Listing($Port, $Command = 'LIST3') {
 
 function Wait-Roster($Port, $Current, $Maximum) {
     [void](Wait-For "$Current/$Maximum players in the waiting-game directory" {
-        (Read-Listing $directoryPort).Contains("127.0.0.1:$Port`t$Current`t$Maximum`t")
+        (Read-Listing $directoryPort $(if ($UdpNetplay) { 'LISTUDP' } else { 'LIST3' })).Contains("127.0.0.1:$Port`t$Current`t$Maximum`t")
     })
 }
 
@@ -1009,7 +1020,7 @@ function Test-Spectators {
 function Test-DeferredHost {
     $case = (New-Item -ItemType Directory -Path "$work/deferred-host").FullName
     $rom = New-Fixture $case
-    $port = Free-Port
+    $port = Free-Port -Udp:$UdpNetplay
     $instances = @()
     try {
         $instances += Start-Player "$case/host" $HostBuild '' 0 $port
@@ -1019,22 +1030,61 @@ function Test-DeferredHost {
         [void][VirtuaTest]::CheckRadioButton($hosting, 8100, 8102, 8100)
         [VirtuaTest]::Command($hosting, 8100)
         [VirtuaTest]::SetText($hosting, 8105, [string]$port)
+        if ($UdpNetplay) { [VirtuaTest]::ChooseCombo($hosting, 8155, 1) }
+        if ($SecureBuild) {
+            [VirtuaTest]::Command($hosting, 8152)
+            $encryption = Find-Window $instances[0] 'Netplay Encryption'
+            [VirtuaTest]::Command($encryption, 8159)
+            $advanced = Find-Window $instances[0] 'Advanced Encryption'
+            [VirtuaTest]::ChooseCombo($advanced, 8161, 2)
+            [VirtuaTest]::ChooseCombo($advanced, 8164, 2)
+            [VirtuaTest]::ChooseCombo($advanced, 8165, 1)
+            [VirtuaTest]::Command($advanced, 2)
+            [VirtuaTest]::Command($encryption, 2)
+        }
         [VirtuaTest]::Command($hosting, 1)
         $picker = Find-Window $instances[0] 'Choose a ROM to host'
         [VirtuaTest]::SetFileName($picker, $rom)
-        [void](Wait-For 'host to wait after selecting a ROM' {
-            [VirtuaTest]::Read($hosting, 8115).Contains('Waiting for a player')
-        })
+        try {
+            [void](Wait-For 'host to wait after selecting a ROM' {
+                [VirtuaTest]::Read($hosting, 8115).Contains('Waiting for a player')
+            })
+        } catch {
+            $status = [VirtuaTest]::Read($hosting, 8115)
+            throw "$_. Netplay status was '$status'."
+        }
         if ([VirtuaTest]::Find($instances[0].Id, 'VirtuaNES-K 0.97.1 - NetplayFixture') -ne [IntPtr]::Zero) {
             throw 'The host started its ROM before starting the netplay game.'
         }
-        $instances += Start-Player "$case/guest" $GuestBuild "virtuanes://127.0.0.1:$port" 0 $port
+        $link = "virtuanes://127.0.0.1:$port" + $(if ($UdpNetplay) { '?transport=udp' } else { '' })
+        $instances += Start-Player "$case/guest" $GuestBuild $link 0 $port
         $joining = Find-Window $instances[1] 'VirtuaNES-K Netplay'
         if ([VirtuaTest]::Read($joining, 8106) -ne "127.0.0.1:$port") { throw 'The link did not prefill the host address.' }
+        if ($SecureBuild) {
+            [VirtuaTest]::Command($joining, 8152)
+            $encryption = Find-Window $instances[1] 'Netplay Encryption'
+            [VirtuaTest]::Command($encryption, 8159)
+            $advanced = Find-Window $instances[1] 'Advanced Encryption'
+            [VirtuaTest]::ChooseCombo($advanced, 8163, 1)
+            [VirtuaTest]::Command($advanced, 2)
+            [VirtuaTest]::Command($encryption, 2)
+        }
         [VirtuaTest]::Command($joining, 1)
         [void](Wait-For 'guest to join by URL' { [VirtuaTest]::Read($joining, 8115).Contains('Joined as P2') })
         [VirtuaTest]::Command($hosting, 1)
         foreach ($instance in $instances) { [void](Find-Window $instance 'VirtuaNES-K 0.97.1 -') }
+        if ($SecureBuild) {
+            $game = Find-Window $instances[1] 'VirtuaNES-K 0.97.1 -'
+            [VirtuaTest]::Command($game, 0x8ef4)
+            $encryption = Find-Window $instances[1] 'Netplay Encryption'
+            $version = if ($UdpNetplay) { 'DTLSv?1\.3' } else { 'TLSv?1\.3' }
+            $connection = [VirtuaTest]::Read($encryption, 8160)
+            if ($connection -notmatch $version -or $connection -notmatch 'CHACHA20-POLY1305' -or $connection -notmatch 'X25519MLKEM768') {
+                throw "The connection info did not show the preferred cipher, group, and negotiated protocol. $connection"
+            }
+            [VirtuaTest]::Command($encryption, 2)
+            Write-Output 'PASS advanced cipher and key exchange policies and live encryption info'
+        }
         Write-Output 'PASS ROM selection without starting emulation, VirtuaNES URL join, and explicit game start'
     } finally {
         foreach ($instance in $instances) { Stop-Player $instance }
@@ -1089,7 +1139,7 @@ try {
         $dialogs = @()
         $capacity = $count
         $localLookup = $count -eq 3
-        $port = Free-Port
+        $port = Free-Port -Udp:$UdpNetplay
         $hostDir = (New-Item -ItemType Directory -Path "$case/1").FullName
         $romFolder = (New-Item -ItemType Directory -Path "$case/opened-roms").FullName
         $rom = New-Fixture $romFolder
@@ -1106,11 +1156,16 @@ try {
             [VirtuaTest]::Command($windows[0], 0x80d0)
             $dialogs += Find-Window $players[0] 'VirtuaNES-K Netplay'
             $hostDialog = $dialogs[0]
+            if (![VirtuaTest]::Fits($hostDialog, 600, 400)) { throw 'The main netplay dialog exceeds 600 x 400' }
+            [VirtuaTest]::ChooseCombo($hostDialog, 8155, [int]$UdpNetplay.IsPresent)
             [VirtuaTest]::SetText($hostDialog, 8105, [string]$port)
             [VirtuaTest]::SetText($hostDialog, 8107, 'Host')
             [VirtuaTest]::ChooseCombo($hostDialog, 8104, ($capacity - 2))
             [VirtuaTest]::SetCheck($hostDialog, 8108, !$localLookup)
-            [VirtuaTest]::SetCheck($hostDialog, 8111, $true)
+            [VirtuaTest]::Command($hostDialog, 8153)
+            $hostBrowser = Find-Window $players[0] 'Waiting Games'
+            [VirtuaTest]::SetCheck($hostBrowser, 8111, $true)
+            [VirtuaTest]::Command($hostBrowser, 2)
             [VirtuaTest]::SetCheck($hostDialog, 8110, $true)
             [VirtuaTest]::SetCheck($hostDialog, 8103, $BackBuffer)
             [VirtuaTest]::Command($hostDialog, 1)
@@ -1121,6 +1176,9 @@ try {
             $entries = $json | ConvertFrom-Json
             $listing = $entries | Where-Object address -eq "127.0.0.1:$port"
             if ($listing.platform -ne 'virtuanes' -or $listing.server -ne 'Host' -or $listing.players -ne 1 -or $listing.limit -ne $capacity -or $listing.name -notmatch 'NetplayFixture') { throw 'The JSON listing did not show the host, roster, and game' }
+            $expectedTransport = if ($UdpNetplay) { 'UDP' } else { 'TCP' }
+            $expectedLink = "virtuanes://127.0.0.1:$port" + $(if ($UdpNetplay) { '?transport=udp' } else { '' })
+            if ($listing.transport -ne $expectedTransport -or $listing.url -ne $expectedLink) { throw 'The listing has the wrong transport or protocol link' }
             $html = (Invoke-WebRequest -UseBasicParsing "$httpBase/games").Content
             if ($html -notmatch 'NES Game Directory' -or $html -notmatch "<td>1/$capacity(?:</td>|<td>)") { throw 'The web listing did not show the configured title and roster' }
             if ($BrowserExe -and $count -eq 2) { $webEvidence = @{ Folder = $case; Html = $html; Json = $json } }
@@ -1145,16 +1203,20 @@ try {
                 [VirtuaTest]::Command($windows[$i], 0x80d0)
                 $dialogs += Find-Window $players[$i] 'VirtuaNES-K Netplay'
                 $join = $dialogs[$i]
+                [VirtuaTest]::ChooseCombo($join, 8155, [int]$UdpNetplay.IsPresent)
                 [VirtuaTest]::SetText($join, 8107, "Guest$i")
                 [VirtuaTest]::SetText($join, 8106, "127.0.0.1:$port")
                 [VirtuaTest]::SetCheck($join, 8108, !$localLookup)
                 if ($i -eq 1) {
-                    [VirtuaTest]::Command($join, 8113)
-                    [void](Wait-For 'the directory row in the emulator' { [VirtuaTest]::Read($join, 8115) -match 'Select a game' })
-                    $row = [VirtuaTest]::FirstGame($join)
+                    [VirtuaTest]::Command($join, 8153)
+                    $browser = Find-Window $players[$i] 'Waiting Games'
+                    [VirtuaTest]::Command($browser, 8113)
+                    [void](Wait-For 'the directory row in the emulator' { [VirtuaTest]::Read($browser, 8156) -match 'Select a game' })
+                    $row = [VirtuaTest]::FirstGame($browser)
                     if (!$row.StartsWith("1/$capacity players  Host - NetplayFixture")) { throw 'The emulator listing did not show the host nickname and roster' }
-                    [VirtuaTest]::Capture(@($join), "$case/02-directory-list.png")
-                    [VirtuaTest]::ChooseFirstGame($join)
+                    [VirtuaTest]::Capture(@($browser), "$case/02-directory-list.png")
+                    [VirtuaTest]::ChooseFirstGame($browser)
+                    [VirtuaTest]::Command($browser, 2)
                 }
                 if ($count -eq 2) {
                     [VirtuaTest]::SetCheck($join, 8108, $false)
@@ -1181,9 +1243,12 @@ try {
                     $extraWindow = Find-Window $extra 'VirtuaNES-K'
                     [VirtuaTest]::Command($extraWindow, 0x80d0)
                     $extraJoin = Find-Window $extra 'VirtuaNES-K Netplay'
-                    [VirtuaTest]::Command($extraJoin, 8113)
-                    [void](Wait-For 'a full waiting-game row' { [VirtuaTest]::FirstGame($extraJoin).Contains('2/2 players') })
-                    [VirtuaTest]::ChooseFirstGame($extraJoin)
+                    [VirtuaTest]::Command($extraJoin, 8153)
+                    $extraBrowser = Find-Window $extra 'Waiting Games'
+                    [VirtuaTest]::Command($extraBrowser, 8113)
+                    [void](Wait-For 'a full waiting-game row' { [VirtuaTest]::FirstGame($extraBrowser).Contains('2/2 players') })
+                    [VirtuaTest]::ChooseFirstGame($extraBrowser)
+                    [VirtuaTest]::Command($extraBrowser, 2)
                     [VirtuaTest]::Command($extraJoin, 1)
                     [void](Wait-For 'a full game to reject an extra guest' { [VirtuaTest]::Read($extraJoin, 8115) -match 'waiting game is full' })
                     [VirtuaTest]::Capture(@($extraJoin), "$case/02d-full-waiting-game.png")
@@ -1237,7 +1302,7 @@ try {
                 [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/02f-local-library-rom-loaded.png")
                 Write-Output 'PASS list and direct-address joins use matching renamed ROMs in the library with transfer disabled on both sides'
             }
-            if ((Read-Listing $directoryPort) -ne "END`n") { throw 'Started game remained listed' }
+            if ((Read-Listing $directoryPort $(if ($UdpNetplay) { 'LISTUDP' } else { 'LIST3' })) -ne "END`n") { throw 'Started game remained listed' }
             [VirtuaTest]::Capture([IntPtr[]]$windows, "$case/02d-game-input-delay.png")
             [VirtuaTest]::Command($windows[0], 0x8801)
             Start-Sleep -Milliseconds 150

@@ -6,6 +6,7 @@ param(
     [string]$Zlib,
     [string]$EnglishPlugin = "$PSScriptRoot/English.vlp",
     [string]$KailleraClient,
+    [switch]$WolfSSL,
     [switch]$Incremental,
     [string]$OutputDirectory = "$PSScriptRoot/build/$Toolchain"
 )
@@ -13,7 +14,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path -LiteralPath "$PSScriptRoot/virtuanessrc097").Path
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
-$objects = Join-Path $output 'obj'
+if ($WolfSSL -and $Toolchain -eq 'vc6') { throw 'wolfSSL builds require the x86 or x64 toolchain.' }
+$objects = Join-Path $output $(if ($WolfSSL) { 'obj-wolfssl' } else { 'obj' })
 New-Item -ItemType Directory -Force -Path $objects | Out-Null
 & "$PSScriptRoot/rom-database.ps1" -InputFile "$PSScriptRoot/cheats.bml" -OutputFile "$objects/rom-names.bin"
 
@@ -44,15 +46,52 @@ if (!$Zlib -and $arch -eq 'x64') {
 }
 $zip = '"' + (Resolve-Path -LiteralPath $Zlib).Path + '"'
 $commands = @('@echo off', "call `"$compiler`" $compilerArg", "cd /d `"$source`"", 'if errorlevel 1 exit /b 1')
+$wolfLib = ''
+$wolfInclude = ''
+$windowsVersion = '0x0400'
+if ($WolfSSL) {
+    $wolfSource = Join-Path $PSScriptRoot 'third_party/wolfssl'
+    if (!(Test-Path -LiteralPath "$wolfSource/CMakeLists.txt")) {
+        throw 'Initialize the pinned wolfSSL submodule with git submodule update --init third_party/wolfssl.'
+    }
+    $cmake = Get-Command cmake.exe -ErrorAction SilentlyContinue
+    $cmakePath = if ($cmake) { $cmake.Source } else {
+        Join-Path (Split-Path $compiler -Parent) '../../../Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+    }
+    $cmakePath = (Resolve-Path -LiteralPath $cmakePath).Path
+    $wolfBuild = Join-Path $objects 'wolfssl-build'
+    $wolfLib = "`"$wolfBuild/wolfssl.lib`" crypt32.lib"
+    $wolfProcessor = if ($arch -eq 'x64') { 'AMD64' } else { 'x86' }
+    $compileFlags += " /DVNK_WOLFSSL"
+    $wolfInclude = " /I`"$wolfSource`" /I`"$wolfBuild`""
+    $windowsVersion = '0x0601'
+    $wolfOptions = @(
+        '-DCMAKE_SYSTEM_NAME=Windows', "-DCMAKE_SYSTEM_PROCESSOR=$wolfProcessor",
+        '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded',
+        '-DBUILD_SHARED_LIBS=OFF', '-DWOLFSSL_EXAMPLES=no', '-DWOLFSSL_CRYPT_TESTS=no', '-DWOLFSSL_X86_64_BUILD_ASM=no',
+        '-DWOLFSSL_TLS13=yes', '-DWOLFSSL_DTLS=yes', '-DWOLFSSL_DTLS13=yes', '-DWOLFSSL_DTLS_MTU=yes',
+        '-DWOLFSSL_TLSV12=no', '-DWOLFSSL_OLD_TLS=no', '-DWOLFSSL_SSLV3=no', '-DWOLFSSL_TLSV10=no',
+        '-DWOLFSSL_CURVE25519=yes', '-DWOLFSSL_MLKEM=yes', '-DWOLFSSL_PQC_HYBRIDS=yes',
+        '-DWOLFSSL_AESCBC=no', '-DWOLFSSL_ARC4=no', '-DWOLFSSL_DES3=no', '-DWOLFSSL_DSA=no',
+        '-DWOLFSSL_AESGCM=yes', '-DWOLFSSL_SHA384=yes', '-DWOLFSSL_CHACHA=yes', '-DWOLFSSL_POLY1305=yes',
+        '-DWOLFSSL_KEYGEN=yes', '-DWOLFSSL_CERTGEN=yes', '-DWOLFSSL_OPENSSLEXTRA=yes',
+        '-DWOLFSSL_SNI=yes', '-DWOLFSSL_IP_ALT_NAME=yes', '-DWOLFSSL_SYS_CA_CERTS=yes'
+    ) -join ' '
+    $commands += "`"$cmakePath`" -S `"$wolfSource`" -B `"$wolfBuild`" -G `"NMake Makefiles`" $wolfOptions"
+    $commands += 'if errorlevel 1 exit /b 1'
+    $commands += "`"$cmakePath`" --build `"$wolfBuild`" --target wolfssl"
+    $commands += 'if errorlevel 1 exit /b 1'
+}
 $objectPaths = @()
 $lastHeader = (Get-ChildItem -LiteralPath $source -Recurse -Filter '*.h' | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
 foreach ($file in $sources) {
     $obj = Join-Path $objects (($file.Substring(2) -replace '[\\/]', '_') + '.obj')
     $existing = Get-Item -LiteralPath $obj -ErrorAction SilentlyContinue
     if (!$Incremental -or !$existing -or $existing.LastWriteTimeUtc -lt $lastHeader -or
+        ($WolfSSL -and $file -eq '.\KNet.cpp') -or
         $existing.LastWriteTimeUtc -lt (Get-Item -LiteralPath "$source/$file").LastWriteTimeUtc -or
         $file -match '\\(Mapper|APU|PAD|ROM|DirectDraw)\.cpp$') {
-        $commands += "cl /nologo /c /O2 /MT $compileFlags /DWIN32 /D_WINDOWS /D_WIN32_WINNT=0x0400 /DNDEBUG /D_MBCS /FI KCompat.h $includeFlags /Fo`"$obj`" `"$file`""
+        $commands += "cl /nologo /c /O2 /MT $compileFlags /DWIN32 /D_WINDOWS /D_WIN32_WINNT=$windowsVersion /DNDEBUG /D_MBCS /FI KCompat.h $includeFlags$wolfInclude /Fo`"$obj`" `"$file`""
         $commands += 'if errorlevel 1 set compileFailed=1'
     }
     $objectPaths += '"' + $obj + '"'
@@ -64,7 +103,7 @@ $commands += 'if errorlevel 1 exit /b 1'
 $exe = Join-Path $output 'VirtuaNES-K.exe'
 $response = Join-Path $objects 'link.rsp'
 $linkFlags = "/nologo /subsystem:windows /machine:$arch /out:`"$exe`""
-$libs = "$zip kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib winmm.lib comctl32.lib imm32.lib $inputLib ddraw.lib dxguid.lib dsound.lib shlwapi.lib ws2_32.lib msimg32.lib"
+$libs = "$zip $wolfLib kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib winmm.lib comctl32.lib imm32.lib $inputLib ddraw.lib dxguid.lib dsound.lib shlwapi.lib ws2_32.lib msimg32.lib"
 @($linkFlags, $objectPaths, ('"' + $resource + '"'), $libs) | Set-Content -Encoding Ascii -LiteralPath $response
 $commands += "link @`"$response`""
 $commands += 'if errorlevel 1 exit /b 1'

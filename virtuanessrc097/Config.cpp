@@ -529,7 +529,20 @@ WORD	szKeyTemp[64];
 	netplay.nKHostDelay = CRegistry::GetProfileInt(section.c_str(), "InputDelay1", netplay.nKHostDelay);
 	netplay.nKGuestDelay = CRegistry::GetProfileInt(section.c_str(), "GuestInputDelay", netplay.nKGuestDelay);
 	netplay.nKMaxPlayers = CRegistry::GetProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
+	const int configuredEncryption = CRegistry::GetProfileInt(section.c_str(), "Encryption", -1);
+	if (configuredEncryption >= 0 && configuredEncryption <= 2) netplay.nKEncryption = configuredEncryption;
+	netplay.bKForceEncryption = CRegistry::GetProfileInt(section.c_str(), "ForceEncryption", configuredEncryption == 1 || configuredEncryption == 2) != 0;
 	CRegistry::GetProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory, sizeof(netplay.szKDirectory));
+	netplay.bKUdp = CRegistry::GetProfileInt(section.c_str(), "UdpNetplay", netplay.bKUdp) != 0;
+	netplay.bKDirectoryTls = CRegistry::GetProfileInt(section.c_str(), "DirectoryTls", netplay.bKDirectoryTls) != 0;
+	const int oldCipher = CRegistry::GetProfileInt(section.c_str(), "PreferredCipher", 0);
+	netplay.dwKPreferredCiphers = CRegistry::GetProfileInt(section.c_str(), "PreferredCiphers",
+		oldCipher >= 1 && oldCipher <= 3 ? 1 << (oldCipher - 1) : 0);
+	netplay.dwKDisallowedCiphers = CRegistry::GetProfileInt(section.c_str(), "DisallowedCiphers", 0);
+	netplay.dwKPreferredGroups = CRegistry::GetProfileInt(section.c_str(), "PreferredKeyExchangeGroups", 0);
+	netplay.dwKDisallowedGroups = CRegistry::GetProfileInt(section.c_str(), "DisallowedKeyExchangeGroups", 0);
+	CRegistry::GetProfileString(section.c_str(), "NetplayCertificate", netplay.szKCertificate, sizeof(netplay.szKCertificate));
+	CRegistry::GetProfileString(section.c_str(), "NetplayPrivateKey", netplay.szKPrivateKey, sizeof(netplay.szKPrivateKey));
 	netplay.nRecentPort = CRegistry::GetProfileInt( section.c_str(), "RecnetPortNum", netplay.nRecentPort );
 	for( i = 0; i < netplay.nRecentPort; i++ ) {
 		::wsprintf( keys, "RecentPort%02d", i );
@@ -754,7 +767,17 @@ CHAR	keys[64];
 	CRegistry::WriteProfileInt(section.c_str(), "InputDelay1", netplay.nKHostDelay);
 	CRegistry::WriteProfileInt(section.c_str(), "GuestInputDelay", netplay.nKGuestDelay);
 	CRegistry::WriteProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
+	CRegistry::WriteProfileInt(section.c_str(), "Encryption", netplay.nKEncryption);
+	CRegistry::WriteProfileInt(section.c_str(), "ForceEncryption", netplay.bKForceEncryption);
 	CRegistry::WriteProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory);
+	CRegistry::WriteProfileInt(section.c_str(), "UdpNetplay", netplay.bKUdp);
+	CRegistry::WriteProfileInt(section.c_str(), "DirectoryTls", netplay.bKDirectoryTls);
+	CRegistry::WriteProfileInt(section.c_str(), "PreferredCiphers", netplay.dwKPreferredCiphers);
+	CRegistry::WriteProfileInt(section.c_str(), "DisallowedCiphers", netplay.dwKDisallowedCiphers);
+	CRegistry::WriteProfileInt(section.c_str(), "PreferredKeyExchangeGroups", netplay.dwKPreferredGroups);
+	CRegistry::WriteProfileInt(section.c_str(), "DisallowedKeyExchangeGroups", netplay.dwKDisallowedGroups);
+	CRegistry::WriteProfileString(section.c_str(), "NetplayCertificate", netplay.szKCertificate);
+	CRegistry::WriteProfileString(section.c_str(), "NetplayPrivateKey", netplay.szKPrivateKey);
 
 	CRegistry::WriteProfileInt( section.c_str(), "RecnetPortNum", netplay.nRecentPort );
 	for( i = 0; i < 16; i++ ) {

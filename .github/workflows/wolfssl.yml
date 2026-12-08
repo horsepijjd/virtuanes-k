@@ -1,0 +1,89 @@
+name: Update wolfSSL
+
+on:
+  schedule:
+    - cron: '41 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wolfssl-update
+
+jobs:
+  release:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/wolfSSL/wolfssl/releases/latest --jq .tag_name)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-stable$ ]]
+          url=$(git config -f .gitmodules submodule.wolfssl.url)
+          refs=$(git ls-remote "$url" "refs/tags/$tag" "refs/tags/$tag^{}")
+          revision=$(awk '$2 ~ /\^\{\}$/ { print $1; found=1 } NR==1 { first=$1 } END { if (!found) print first }' <<< "$refs")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$revision" != "$(git rev-parse HEAD:third_party/wolfssl)" ]]; then
+            echo "revision=$revision" >> "$GITHUB_OUTPUT"
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: release
+    if: needs.release.outputs.revision != ''
+    runs-on: windows-2022
+    strategy:
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the candidate release
+        shell: bash
+        env:
+          WOLFSSL_REVISION: ${{ needs.release.outputs.revision }}
+        run: |
+          git update-index --cacheinfo "160000,$WOLFSSL_REVISION,third_party/wolfssl"
+          git submodule update --init --depth 1 third_party/wolfssl
+      - name: Install x64 zlib
+        if: matrix.arch == 'x64'
+        run: vcpkg install zlib:x64-windows-static
+      - name: Build secure netplay
+        shell: powershell
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $compiler = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Auxiliary\Build\vcvarsall.bat' | Select-Object -First 1
+          $arch = '${{ matrix.arch }}'
+          $options = @{ Toolchain = $arch; VS2019 = $compiler; WolfSSL = $true }
+          if ($arch -eq 'x64') {
+            $options.Zlib = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows-static/lib/zlib.lib'
+          }
+          .\build.ps1 @options
+
+  update:
+    needs: [release, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Advance the submodule pin
+        env:
+          WOLFSSL_REVISION: ${{ needs.release.outputs.revision }}
+          WOLFSSL_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          git update-index --cacheinfo "160000,$WOLFSSL_REVISION,third_party/wolfssl"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Update wolfSSL to $WOLFSSL_TAG"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"

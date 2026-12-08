@@ -4,6 +4,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <winsock.h>
+#include <deque>
 #include <map>
 #include <string>
 #include <vector>
@@ -16,12 +17,43 @@
 enum { KMaxDelay = 20, KMaxPlayers = 4, KBackBufferFrames = 8 };
 
 class NES;
+class KUdpBridge;
 
 inline LONG KAtomicSet(volatile LONG* target, LONG value) {
     return InterlockedExchange(const_cast<LONG*>(target), value);
 }
 
 typedef std::vector<BYTE> KBytes;
+enum KEncryption { KEncryptNone, KEncryptData, KEncryptAll };
+enum { KCipherCount = 3, KGroupCount = 6 };
+
+struct KAlgorithmPolicy {
+    KAlgorithmPolicy(DWORD preferred = 0, DWORD disallowed = 0) : preferred(preferred), disallowed(disallowed) {}
+    bool HasAllowed(int count) const { return (~disallowed & ((1UL << count) - 1)) != 0; }
+    DWORD preferred, disallowed;
+};
+
+inline bool KUsesTls(KEncryption mode) { return mode == KEncryptData || mode == KEncryptAll; }
+
+struct KSecureStream;
+
+struct KChannel {
+    KChannel(SOCKET fd = INVALID_SOCKET) : socket(fd), tls(NULL) {}
+    SOCKET socket;
+    KSecureStream* tls;
+};
+
+struct KConnection {
+    KConnection(SOCKET fd = INVALID_SOCKET) : control(fd), forcedMode(-1) {}
+    bool Open() const { return control.socket != INVALID_SOCKET; }
+    void Close();
+    KChannel control, gameplay;
+    int forcedMode;
+};
+
+struct KWirePacket {
+    KBytes gameplay, control;
+};
 
 struct KSetup {
     KSetup();
@@ -30,7 +62,10 @@ struct KSetup {
     int inputDelay;
     int players, maxPlayers;
     unsigned short port;
-    std::string address, directory, title, nick, localRom;
+    KEncryption encryption;
+    bool forceEncryption, listedLegacy, udp, directoryTls;
+    KAlgorithmPolicy ciphers, groups;
+    std::string address, directory, title, nick, localRom, expectedFingerprint, certificateFile, privateKeyFile;
     KBytes rom, save, state;
     BYTE identity[32];
     BYTE settings[5];
@@ -50,21 +85,24 @@ struct KFrame {
 };
 
 struct KAdmission {
-    KAdmission() : socket(INVALID_SOCKET), needsRom(false), spectator(false), allowsState(false), offset(0) {}
-    SOCKET socket;
+    KAdmission() : needsRom(false), spectator(false), allowsState(false), offset(0), controlOffset(0), queuedBytes(0) {}
+    KConnection connection;
     bool needsRom, spectator, allowsState;
     std::string name;
-    KBytes output;
-    size_t offset;
+    std::deque<KWirePacket> output;
+    size_t offset, controlOffset, queuedBytes;
 };
 
 // One TCP packet can arrive over several emulation ticks.
 struct KPacketReader {
-    KPacketReader() : headerSize(0), bodySize(0) {}
-    int Poll(SOCKET socket, BYTE type, size_t limit);
+    KPacketReader() : headerSize(0), bodySize(0), bindingSize(0), waitWrite(false) {}
+    int Poll(const KConnection& peer, BYTE type, size_t limit);
     void Reset();
     BYTE header[5];
     size_t headerSize, bodySize;
+    BYTE binding[9];
+    size_t bindingSize;
+    bool waitWrite;
     KBytes body;
 };
 
@@ -107,6 +145,12 @@ public:
     bool SeparateDelay() const { return separateDelay != 0; }
     int WaitingSlot() const { return static_cast<int>(waitingSlot); }
     bool Starting() const { return startRequested != 0; }
+    const char* HostFingerprint() const { return hostFingerprint.c_str(); }
+    const char* PendingFingerprint() const { return trustDecision == 1 ? pendingFingerprint.c_str() : NULL; }
+    void ConfirmFingerprint(bool trusted) { KAtomicSet(&trustDecision, trusted ? 2 : -1); }
+    bool CustomCertificateFailed() const { return customCertificateFailed; }
+    bool EncryptionReady() const { return encryptionReady != 0; }
+    std::string ConnectionInfo();
     void SetSeparateDelay(bool enabled) { KAtomicSet(&separateDelay, enabled); }
     void SetInputDelay(int delay);
     void StartHost(KSetup* prepared = NULL);
@@ -117,7 +161,14 @@ private:
     bool Run();
     bool RunHost();
     bool RunClient();
-    bool ReadAdmission(SOCKET socket, bool running, bool full, KAdmission& admission);
+    bool AcceptPeer(SOCKET listener, KConnection& peer, bool running);
+    bool ResolveLobbyMode(const KConnection& candidate, KEncryption& mode) const;
+    bool SetPeerTransport(SOCKET listener, KConnection& peer, KEncryption mode);
+    bool ConnectLobby(KConnection& peer);
+    void UpdateConnectionInfo(const KConnection* host = NULL);
+    SOCKET DialGame(const sockaddr_in& endpoint);
+    bool ConnectGameTransport(KConnection& peer, const KBytes& packet);
+    bool ReadAdmission(const KConnection& connection, bool running, bool full, KAdmission& admission);
     bool SendWelcome(const KAdmission& admission, int slot, bool running, const KBytes& save, const KBytes& state);
     void AdmitRunningPeer(NES* nes, const KBytes& state);
     bool UpdateWaitingPeer(int slot, bool separate, bool starting, int& delay);
@@ -136,9 +187,18 @@ private:
 
     KSetup setup;
     std::string error, names[4];
+    KBytes hostCertificate, hostPrivateKey;
+    std::string hostFingerprint, pendingFingerprint;
+    std::string connectionInfo;
+    bool customCertificateFailed;
+    volatile LONG trustDecision, encryptionReady;
     HANDLE worker, admissionWorker;
     SOCKET listener;
-    SOCKET peers[3];
+    KUdpBridge* udpHost;
+    std::vector<KUdpBridge*> udpGuests;
+    sockaddr_in hostEndpoint;
+    std::vector<SOCKET> pendingSockets;
+    KConnection peers[3];
     DWORD firstInput[4];
     std::vector<KAdmission> spectators;
     KAdmission pendingAdmission;
@@ -175,7 +235,8 @@ bool KApplyState(NES* nes, const KBytes& data);
 bool KValidState(NES* nes, const KBytes& data);
 void KCaptureSave(NES* nes, KBytes& data);
 bool KApplySave(NES* nes, const KBytes& data);
-bool KListGames(const char* directory, std::vector<std::string>& addresses,
-                std::vector<std::string>& labels);
+bool KListGames(const char* directory, bool secure, std::vector<std::string>& addresses,
+                std::vector<std::string>& labels, std::vector<std::string>& fingerprints,
+                std::vector<BYTE>& transports);
 
 #endif

@@ -18,7 +18,9 @@ VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera
 
 ## Direct netplay
 
-Open a ROM from any folder, then choose **File → NetPlay** or press **Ctrl+N**. Select **Host game** and set **Max players** to 2, 3, or 4, including yourself. The emulator remembers the limit. Other players select **Join by address** and enter the host's address and TCP port. The host can press **Start game** once another player joins. The connected roster at startup determines the mode. Two players use P2P, and three or four use the built-in server.
+Open a ROM from any folder, then choose **File → NetPlay** or press **Ctrl+N**. Select **Host game** and set **Max players** to 2, 3, or 4, including yourself. Choose **TCP** or **UDP** under **Protocol**. Other players can enter the host's address and port and select its protocol, or choose a waiting game to fill them in. The host can press **Start game** once another player joins. Two players use P2P, and three or four use the built-in server.
+
+UDP uses numbered datagrams, acknowledgments, and retransmission to recover from loss, duplication, and out-of-order delivery. Reliable delivery also covers ROMs and save states. The host forwards one UDP port for a UDP game or one TCP port for a TCP game.
 
 The dialog shows each player's ping. In shared-delay mode, the host chooses the delay for everyone. With three or four players connected, the host can enable separate delays so each player can choose **Your delay**. **Auto** uses the measured round-trip time. Each player uses their local Player 1 controls.
 
@@ -28,6 +30,28 @@ The host supplies the battery save at startup. A guest joining by address or fro
 
 Press **T** to compose chat in the game window. A blinking underscore marks the cursor. **Enter** sends and **Esc** cancels. Long messages wrap at word boundaries on screen. Offline messages contain the text you enter, and online messages include the sender's nickname. **File → Netplay Chat Window** opens the separate chat window during direct netplay, offline movie recording with chat enabled, or movie playback. You can send chat from the window while recording and read the transcript during playback. **Automatic Movies and Chat** has independent checkboxes for opening the window automatically during netplay and showing live messages in the game. Online sessions block cheats, Game Genie, local controller type changes, and other emulator settings that could change the game state.
 
+### Secure netplay
+
+Open **Encryption…** to select a level in a wolfSSL build. When nobody enables **Force Encryption**, the host's selection applies to everyone. If any player or spectator enables **Force Encryption**, their selected level applies to everyone. The lobby refuses a join if that peer forces a different level from someone already in the room. Starting the game locks the level for late joins. With **Data** or **All** forced, a plaintext response or a different level fails the join. TCP defaults to TLS 1.3, and UDP uses DTLS 1.3.
+
+| Mode | Traffic | Guest connections |
+| --- | --- | --- |
+| **None** | Plaintext game session after lobby negotiation | One |
+| **Data** | ROM, battery saves, save states, chat, and setup messages over TLS or DTLS. Controller frames travel in plaintext. | Two, from separate local ports |
+| **All** | Everything, including controller frames, over TLS or DTLS | One |
+
+The emulator generates a temporary self-signed certificate for each hosted lobby and handles TLS or DTLS key exchange directly. Guests accept the generated certificate without a prompt. Joining through a TLS ZBattle II listing verifies the host's certificate fingerprint. Direct joins with a generated certificate trust the endpoint on first contact for that session. Use a verified ZBattle II listing or a trusted custom certificate when host identity matters.
+
+Under **Encryption… → Advanced…**, use **Certificate…** to load your own PEM certificate or full chain and matching unencrypted PEM private key. You can select the same file twice if it contains both. If the files are unusable, the host can continue with a generated certificate. Guests can decline or continue if a custom certificate fails verification. **Use generated certificate** restores the default.
+
+In **Advanced…**, set each cipher suite and key exchange group to **Allow**, **Prefer**, or **Disallow**. Preferred choices take priority over allowed ones. The peers must have at least one allowed cipher and group in common. These settings apply to TCP netplay with TLS 1.3 and UDP netplay with DTLS 1.3. The TLS directory connection uses TLS 1.3 with its own defaults. The emulator saves these settings and certificate paths in `VirtuaNES.ini`.
+
+The **Encryption** window shows each peer's transport, negotiated version, cipher, and key exchange group when available. During a direct netplay game, reopen it through **File → Netplay Encryption…**.
+
+With the default settings, VirtuaNES-K ranks the hybrid P-256 and ML-KEM-768 group first for netplay. To require hybrid key exchange, disallow the three classical groups. [wolfSSL hybrid key exchange](https://www.wolfssl.com/documentation/manuals/wolfssl/appendix09.html)
+
+In **Data**, the guest opens two connections to the same host port using the selected protocol. The host pairs them during setup. Controller traffic uses the plaintext connection from a separate guest source port.
+
 ## Waiting games
 
 ZBattle II lists the host's nickname, game, address, and **current/max** roster while the emulator is waiting. Both numbers include the host. Players connect directly to the host for gameplay. Use the merged Rust ZBattle II directory for VirtuaNES-K and ZSNES listings.
@@ -36,9 +60,11 @@ ZBattle II lists the host's nickname, game, address, and **current/max** roster 
 zbattle-ii.exe --host 127.0.0.1 --port 8080 --config config.example.json
 ```
 
-In the netplay dialog, enter the server address in **Directory**. A host selects **List my game** to publish the listing. A guest uses **Refresh** and selects a row to fill in the host address. The default directory port is TCP 7846. Use the same build on all peers for the current direct netplay protocol. Use **Legacy 0.97** for the original connection protocol.
+Open **Waiting games…** and enter the server address in **Directory**. A host selects **List my game** to publish the listing. A guest uses **Refresh** and selects a row to fill in the host address and game protocol. The default directory port is TCP 7846. **Legacy 0.97** opens the original connection dialog.
 
-The directory verifies listed games by connecting to the host's advertised TCP game port and checking a reply from the emulator. For Internet hosting behind a router, the game port must be reachable from the directory. Run `register-links.ps1 -ClientExe PATH` to open ZBattle II's `virtuanes://` browser links with your installed emulator. Hosting by direct address remains available with **List my game** cleared.
+Check **TLS directory** for secure publication and browsing. Enter `directory.example.org` or `directory.example.org:PORT`. The default TLS directory port is TCP 7847. Enable `https.virtuanes_tls_port` on ZBattle II and use a certificate trusted by Windows that matches the address. **Data** and **All** require the TLS directory when listed. The directory connection uses TLS for both TCP and UDP games and supplies the host's public certificate fingerprint.
+
+The directory verifies the advertised TCP or UDP game port by checking a reply from the host. Forward that port using the game's selected protocol for Internet hosting behind a router. Run `register-links.ps1 -ClientExe PATH` to open ZBattle II's `virtuanes://` links in the emulator. A UDP game link includes `?transport=udp` and preselects UDP. Hosting by direct address remains available with **List my game** cleared.
 
 ## Kaillera and movies
 
@@ -62,6 +88,16 @@ Run from the repository root.
 ```
 
 For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Use `-EnglishPlugin` or `-KailleraClient` to build with a replacement plug-in or architecture-matched client. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
+
+To build with TLS locally, initialize the pinned wolfSSL submodule and use CMake with a modern MSVC toolchain.
+
+```powershell
+git submodule update --init third_party/wolfssl
+.\build.ps1 -Toolchain x86 -WolfSSL
+.\build.ps1 -Toolchain x64 -WolfSSL -Zlib path\to\zlibstatic.lib
+```
+
+The **Update wolfSSL** GitHub Actions workflow checks the latest stable release daily, builds it for x86 and x64, and advances the submodule pin after both builds pass. wolfSSL 5.9.4 uses GPLv3-or-later. VirtuaNES's original source notice specifies GPLv2, so the linked build is opt-in for local use pending a compatible redistribution license. [wolfSSL licensing](https://github.com/wolfSSL/wolfssl/blob/v5.9.4-stable/LICENSING) · [GNU license compatibility](https://www.gnu.org/licenses/gpl-faq.html#v2v3Compatibility)
 
 The Windows test uses a generated cartridge and saves screenshots of the running test windows. `-BrowserExe` accepts a Chromium-based browser executable for capturing the web and JSON listings. `-KailleraFixture` accepts a test DLL compiled from `tests/kaillera-fixture.cpp` with the guest build's architecture. The fixture exercises one- through four-player Kaillera sessions locally. `-KailleraBrowser` opens the installed Kaillera DLL. `-OriginalVirtuaNES` accepts a directory containing the stock VirtuaNES 0.97 executable and English language plug-in to test VMV playback against the original emulator.
 

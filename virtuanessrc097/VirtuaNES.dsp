@@ -290,6 +290,9 @@ SOURCE=.\NameTableView.cpp
 SOURCE=.\KNet.cpp
 # End Source File
 # Begin Source File
+SOURCE=.\KUdp.cpp
+# End Source File
+# Begin Source File
 SOURCE=.\KData.cpp
 # End Source File
 # Begin Source File

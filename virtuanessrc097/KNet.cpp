@@ -1,4 +1,8 @@
+#ifdef VNK_WOLFSSL
+#include <winsock2.h>
+#endif
 #include "KNet.h"
+#include "KUdp.h"
 #include "KBridge.h"
 
 #include <process.h>
@@ -16,6 +20,43 @@
 #include "KailleraApi.h"
 #include "zlib.h"
 
+#ifdef VNK_WOLFSSL
+#include <wolfssl/options.h>
+#ifndef WOLFSSL_NO_TLS12
+#error VirtuaNES-K requires wolfSSL built without TLS 1.2.
+#endif
+#include <wolfssl/ssl.h>
+#include <wolfssl/wolfio.h>
+#include <wolfssl/wolfcrypt/ecc.h>
+#include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/random.h>
+
+struct KSecureStream {
+    KSecureStream(SOCKET fd, bool useDatagrams) : socket(fd), context(NULL), session(NULL), datagrams(useDatagrams),
+        inputUsed(0), outputUsed(0), plaintextUsed(0) {}
+    ~KSecureStream() {
+        if (session) wolfSSL_free(session);
+        if (context) wolfSSL_CTX_free(context);
+    }
+    SOCKET socket;
+    WOLFSSL_CTX* context;
+    WOLFSSL* session;
+    bool datagrams;
+    std::string details;
+    KBytes input, output, plaintext;
+    size_t inputUsed, outputUsed, plaintextUsed;
+};
+#endif
+
+void KConnection::Close() {
+#ifdef VNK_WOLFSSL
+    delete control.tls;
+#endif
+    if (control.socket != INVALID_SOCKET) closesocket(control.socket);
+    if (gameplay.socket != INVALID_SOCKET) closesocket(gameplay.socket);
+    *this = KConnection();
+}
+
 namespace {
 const unsigned long setupTimeout = 8000;
 const unsigned long fileTimeout = 45000;
@@ -25,7 +66,7 @@ const size_t stateLimit = 512 * 1024;
 const size_t saveLimit = 128 * 1024;
 const size_t chatLimit = 160;
 enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting, RomOffer, RomChoice,
-              Watching, Joined };
+              Watching, Joined, EncryptionPolicy, Transport };
 enum { AllowRom = 1, AllowState = 2, CanFindRom = 4, ExtendedJoin = 8, WantsSpectator = 16,
        CanBackBuffer = 32 };
 enum { WelcomeState = 1, WelcomeBackBuffer = 2 };
@@ -68,6 +109,17 @@ private:
     Socket& operator=(const Socket&);
 };
 
+class Connection {
+public:
+    explicit Connection(const KConnection& connection = KConnection()) : value(connection) {}
+    ~Connection() { value.Close(); }
+    KConnection Take() { KConnection taken = value; value = KConnection(); return taken; }
+    KConnection value;
+private:
+    Connection(const Connection&);
+    Connection& operator=(const Connection&);
+};
+
 void Append(KBytes& bytes, const void* data, size_t size) {
     if (!size) return;
     const BYTE* first = static_cast<const BYTE*>(data);
@@ -99,16 +151,60 @@ bool Wait(SOCKET socket, bool write, DWORD started, DWORD timeout, const volatil
     return false;
 }
 
-bool Transfer(SOCKET socket, void* data, size_t size, bool write, DWORD started,
+// Positive results are byte counts, zero means retry, and negative means disconnected.
+int ChannelIO(const KChannel& channel, void* bytes, int amount, bool write, bool& waitWrite, bool peek = false) {
+    waitWrite = write;
+#ifdef VNK_WOLFSSL
+    if (channel.tls) {
+        KSecureStream& stream = *channel.tls;
+        WOLFSSL* session = stream.session;
+        int done = 0;
+        if (stream.datagrams && !write) {
+            if (stream.plaintext.empty()) {
+                stream.plaintext.resize(16384);
+                done = wolfSSL_read(session, &stream.plaintext[0], static_cast<int>(stream.plaintext.size()));
+                stream.plaintext.resize(done > 0 ? done : 0);
+            }
+            if (!stream.plaintext.empty()) {
+                const size_t left = stream.plaintext.size() - stream.plaintextUsed;
+                const size_t count = left < static_cast<size_t>(amount) ? left : amount;
+                memcpy(bytes, &stream.plaintext[stream.plaintextUsed], count);
+                if (!peek) {
+                    stream.plaintextUsed += count;
+                    if (stream.plaintextUsed == stream.plaintext.size()) {
+                        stream.plaintext.clear();
+                        stream.plaintextUsed = 0;
+                    }
+                }
+                return static_cast<int>(count);
+            }
+        } else {
+            if (stream.datagrams && amount > 1000) amount = 1000;
+            done = write ? wolfSSL_write(session, bytes, amount) :
+                   peek ? wolfSSL_peek(session, bytes, amount) : wolfSSL_read(session, bytes, amount);
+        }
+        if (done > 0) return done;
+        const int error = wolfSSL_get_error(session, done);
+        waitWrite = error == WOLFSSL_ERROR_WANT_WRITE;
+        return waitWrite || error == WOLFSSL_ERROR_WANT_READ ? 0 : -1;
+    }
+#endif
+    int done = write ? send(channel.socket, static_cast<char*>(bytes), amount, 0) :
+               recv(channel.socket, static_cast<char*>(bytes), amount, peek ? MSG_PEEK : 0);
+    if (done > 0) return done;
+    return done == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+}
+
+bool Transfer(const KChannel& channel, void* data, size_t size, bool write, DWORD started,
               DWORD timeout, const volatile LONG* cancel) {
     char* bytes = static_cast<char*>(data);
     while (size) {
         if ((cancel && *cancel) || GetTickCount() - started >= timeout) return false;
         int amount = static_cast<int>(size > 65536 ? 65536 : size);
-        int done = write ? send(socket, bytes, amount, 0) : recv(socket, bytes, amount, 0);
+        bool waitWrite;
+        int done = ChannelIO(channel, bytes, amount, write, waitWrite);
         if (done <= 0) {
-            if (done == 0 || WSAGetLastError() != WSAEWOULDBLOCK ||
-                !Wait(socket, write, started, timeout, cancel)) return false;
+            if (done < 0 || !Wait(channel.socket, waitWrite, started, timeout, cancel)) return false;
         } else {
             bytes += done;
             size -= done;
@@ -117,27 +213,60 @@ bool Transfer(SOCKET socket, void* data, size_t size, bool write, DWORD started,
     return true;
 }
 
-bool SendPacket(SOCKET socket, BYTE type, const KBytes& data, DWORD timeout,
-                const volatile LONG* cancel) {
-    KBytes header;
-    header.push_back(type);
-    Put32(header, static_cast<DWORD>(data.size()));
-    DWORD started = GetTickCount();
-    return Transfer(socket, &header[0], header.size(), true, started, timeout, cancel) &&
-           (data.empty() || Transfer(socket, const_cast<BYTE*>(&data[0]), data.size(), true, started, timeout, cancel));
+size_t GamePrefix(const KConnection& peer, BYTE type) {
+    if (peer.gameplay.socket == INVALID_SOCKET) return 0;
+    return type == Input ? 5 : type == Frame ? 8 : 0;
 }
 
-bool ReceivePacket(SOCKET socket, BYTE type, KBytes& data, size_t limit, DWORD timeout,
+size_t EmptySuffix(BYTE type) { return type == Frame ? 4 : 0; }
+
+void EncodePacket(const KConnection& peer, BYTE type, const KBytes& data, KWirePacket& wire) {
+    const size_t prefix = GamePrefix(peer, type);
+    KBytes& first = prefix ? wire.gameplay : wire.control;
+    first.push_back(type);
+    Put32(first, static_cast<DWORD>(data.size()));
+    Append(first, data.empty() ? NULL : &data[0], prefix ? prefix : data.size());
+    if (prefix && data.size() > prefix + EmptySuffix(type)) {
+        Append(wire.control, &first[0], 9); // Authenticate the type, length, and frame number.
+        Append(wire.control, &data[prefix], data.size() - prefix);
+    }
+}
+
+bool SendPacket(const KConnection& peer, BYTE type, const KBytes& data, DWORD timeout,
+                const volatile LONG* cancel) {
+    KWirePacket wire;
+    EncodePacket(peer, type, data, wire);
+    DWORD started = GetTickCount();
+    return (wire.gameplay.empty() || Transfer(peer.gameplay, &wire.gameplay[0], wire.gameplay.size(), true, started, timeout, cancel)) &&
+           (wire.control.empty() || Transfer(peer.control, &wire.control[0], wire.control.size(), true, started, timeout, cancel));
+}
+
+bool ReceivePacket(const KConnection& peer, BYTE type, KBytes& data, size_t limit, DWORD timeout,
                    const volatile LONG* cancel, BYTE* receivedType = NULL) {
+    if (GamePrefix(peer, type)) {
+        KPacketReader reader;
+        const DWORD started = GetTickCount();
+        while (!(cancel && *cancel) && GetTickCount() - started < timeout) {
+            int status = reader.Poll(peer, type, limit);
+            if (status > 0) {
+                if (receivedType) *receivedType = type;
+                data.swap(reader.body);
+                return true;
+            }
+            if (status < 0 || !Wait(reader.bodySize < GamePrefix(peer, type) ? peer.gameplay.socket : peer.control.socket,
+                                   reader.waitWrite, started, timeout, cancel)) return false;
+        }
+        return false;
+    }
     BYTE header[5];
     DWORD started = GetTickCount();
-    if (!Transfer(socket, header, sizeof(header), false, started, timeout, cancel) || (type && header[0] != type))
+    if (!Transfer(peer.control, header, sizeof(header), false, started, timeout, cancel) || (type && header[0] != type))
         return false;
     if (receivedType) *receivedType = header[0];
     DWORD size = Get32(header + 1);
     if (size > limit) return false;
     data.resize(size);
-    return !size || Transfer(socket, &data[0], size, false, started, timeout, cancel);
+    return !size || Transfer(peer.control, &data[0], size, false, started, timeout, cancel);
 }
 
 bool Configure(SOCKET socket) {
@@ -147,7 +276,7 @@ bool Configure(SOCKET socket) {
            setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<char*>(&enabled), sizeof(enabled)) == 0;
 }
 
-int MeasurePing(SOCKET socket, const volatile LONG* cancel, int samples) {
+int MeasurePing(const KConnection& socket, const volatile LONG* cancel, int samples) {
     int median[3] = { 0, 0, 0 };
     LARGE_INTEGER frequency;
     bool precise = QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0;
@@ -186,7 +315,7 @@ bool Endpoint(const std::string& address, unsigned short defaultPort, sockaddr_i
         port = strtoul(first, &end, 10);
         if (first == end || *end) return false;
     }
-    if (host.empty() || port < 1024 || port > 65535) return false;
+    if (host.empty() || !port || port > 65535) return false;
     memset(&endpoint, 0, sizeof(endpoint));
     endpoint.sin_family = AF_INET;
     endpoint.sin_port = htons(static_cast<unsigned short>(port));
@@ -199,13 +328,11 @@ bool Endpoint(const std::string& address, unsigned short defaultPort, sockaddr_i
     return true;
 }
 
-SOCKET Dial(const std::string& address, unsigned short port, DWORD timeout, const volatile LONG* cancel) {
-    sockaddr_in endpoint;
-    if (!Endpoint(address, port, endpoint)) return INVALID_SOCKET;
+SOCKET Dial(const sockaddr_in& endpoint, DWORD timeout, const volatile LONG* cancel) {
     Socket socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
     if (socket.value == INVALID_SOCKET || !Configure(socket.value)) return INVALID_SOCKET;
     DWORD started = GetTickCount();
-    if (connect(socket.value, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
+    if (connect(socket.value, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
         if (WSAGetLastError() != WSAEWOULDBLOCK || !Wait(socket.value, true, started, timeout, cancel))
             return INVALID_SOCKET;
         int error = 0, size = sizeof(error);
@@ -215,11 +342,343 @@ SOCKET Dial(const std::string& address, unsigned short port, DWORD timeout, cons
     return socket.Take();
 }
 
-bool SendLine(SOCKET socket, const std::string& text) {
+SOCKET Dial(const std::string& address, unsigned short port, DWORD timeout, const volatile LONG* cancel) {
+    sockaddr_in endpoint;
+    return Endpoint(address, port, endpoint) ? Dial(endpoint, timeout, cancel) : INVALID_SOCKET;
+}
+
+std::string Hex(const std::string& text);
+
+#ifdef VNK_WOLFSSL
+const char generatedCertificateName[] = "VirtuaNES-K Generated Netplay Certificate";
+
+bool TlsReady() {
+    static const int initialized = wolfSSL_Init();
+    return initialized == WOLFSSL_SUCCESS;
+}
+
+bool RandomBytes(BYTE* bytes, unsigned size) {
+    WC_RNG rng;
+    if (!TlsReady() || wc_InitRng(&rng) != 0) return false;
+    const bool ok = wc_RNG_GenerateBlock(&rng, bytes, size) == 0;
+    wc_FreeRng(&rng);
+    return ok;
+}
+
+int WolfIO(char* bytes, int size, void* context, bool write) {
+    const SOCKET socket = *static_cast<SOCKET*>(context);
+    bool waitWrite;
+    const int done = ChannelIO(KChannel(socket), bytes, size, write, waitWrite);
+    if (done > 0) return done;
+    if (!done) return write ? WOLFSSL_CBIO_ERR_WANT_WRITE : WOLFSSL_CBIO_ERR_WANT_READ;
+    return WOLFSSL_CBIO_ERR_CONN_CLOSE;
+}
+
+int WolfRead(WOLFSSL*, char* bytes, int size, void* context) {
+    KSecureStream& stream = *static_cast<KSecureStream*>(context);
+    if (!stream.datagrams) return WolfIO(bytes, size, &stream.socket, false);
+    if (stream.input.empty()) stream.input.resize(2);
+    for (;;) {
+        while (stream.inputUsed < stream.input.size()) {
+            int received = WolfIO(reinterpret_cast<char*>(&stream.input[stream.inputUsed]),
+                                  static_cast<int>(stream.input.size() - stream.inputUsed), &stream.socket, false);
+            if (received <= 0) return received;
+            stream.inputUsed += received;
+        }
+        if (stream.input.size() != 2) break;
+        const unsigned length = (stream.input[0] << 8) | stream.input[1];
+        if (!length || length > static_cast<unsigned>(size)) return WOLFSSL_CBIO_ERR_GENERAL;
+        stream.input.resize(2 + length);
+    }
+    const int length = static_cast<int>(stream.input.size() - 2);
+    if (length > size) return WOLFSSL_CBIO_ERR_GENERAL;
+    memcpy(bytes, &stream.input[2], length);
+    stream.input.clear();
+    stream.inputUsed = 0;
+    return length;
+}
+
+int WolfWrite(WOLFSSL*, char* bytes, int size, void* context) {
+    KSecureStream& stream = *static_cast<KSecureStream*>(context);
+    if (!stream.datagrams) return WolfIO(bytes, size, &stream.socket, true);
+    if (size <= 0 || size > 65535) return WOLFSSL_CBIO_ERR_GENERAL;
+    if (stream.output.empty()) {
+        stream.output.resize(2 + size);
+        stream.output[0] = static_cast<BYTE>(size >> 8);
+        stream.output[1] = static_cast<BYTE>(size);
+        memcpy(&stream.output[2], bytes, size);
+    }
+    if (stream.output.size() != static_cast<size_t>(size + 2)) return WOLFSSL_CBIO_ERR_GENERAL;
+    while (stream.outputUsed < stream.output.size()) {
+        int sent = WolfIO(reinterpret_cast<char*>(&stream.output[stream.outputUsed]),
+                          static_cast<int>(stream.output.size() - stream.outputUsed), &stream.socket, true);
+        if (sent <= 0) return sent;
+        stream.outputUsed += sent;
+    }
+    stream.output.clear();
+    stream.outputUsed = 0;
+    return size;
+}
+
+std::string CertificateFingerprint(const BYTE* der, int length) {
+    BYTE digest[32];
+    if (!der || length <= 0 || wc_Sha256Hash(der, length, digest) != 0) return "";
+    return Hex(std::string(reinterpret_cast<const char*>(digest), sizeof(digest)));
+}
+
+bool NewHostCertificate(KBytes& certificate, KBytes& privateKey, std::string& fingerprint) {
+    WC_RNG rng;
+    if (!TlsReady() || wc_InitRng(&rng) != 0) return false;
+    ecc_key key;
+    int certLength = 0, keyLength = 0;
+    BYTE certDer[2048], keyDer[256];
+    if (wc_ecc_init(&key) == 0) {
+        Cert cert;
+        if (wc_ecc_make_key_ex(&rng, 32, &key, ECC_SECP256R1) == 0 && wc_InitCert(&cert) == 0) {
+            cert.sigType = CTC_SHA256wECDSA;
+            cert.daysValid = 1;
+            strcpy(cert.subject.commonName, generatedCertificateName);
+            const int body = wc_MakeCert_ex(&cert, certDer, sizeof(certDer), ECC_TYPE, &key, &rng);
+            if (body > 0) certLength = wc_SignCert_ex(body, cert.sigType, certDer, sizeof(certDer), ECC_TYPE, &key, &rng);
+            if (certLength > 0) keyLength = wc_EccKeyToDer(&key, keyDer, sizeof(keyDer));
+        }
+        wc_ecc_free(&key);
+    }
+    wc_FreeRng(&rng);
+    if (keyLength > 0) {
+        privateKey.assign(keyDer, keyDer + keyLength);
+        certificate.assign(certDer, certDer + certLength);
+        fingerprint = CertificateFingerprint(certDer, certLength);
+    }
+    SecureZeroMemory(keyDer, sizeof(keyDer));
+    return !fingerprint.empty();
+}
+
+std::string Fingerprint(WOLFSSL_X509* certificate) {
+    int length = 0;
+    const BYTE* der = wolfSSL_X509_get_der(certificate, &length);
+    return CertificateFingerprint(der, length);
+}
+
+bool IsGeneratedCertificate(WOLFSSL_X509* certificate) {
+    const char* name = wolfSSL_X509_get_subjectCN(certificate);
+    WOLFSSL_X509_NAME* subject = wolfSSL_X509_get_subject_name(certificate);
+    WOLFSSL_X509_NAME* issuer = wolfSSL_X509_get_issuer_name(certificate);
+    return name && subject && issuer && !strcmp(name, generatedCertificateName) && !wolfSSL_X509_NAME_cmp(subject, issuer);
+}
+
+std::string PeerFingerprint(const KChannel& channel, bool* generated = NULL) {
+    WOLFSSL_X509* certificate = wolfSSL_get_peer_certificate(channel.tls->session);
+    if (!certificate) return "";
+    if (generated) *generated = IsGeneratedCertificate(certificate);
+    const std::string fingerprint = Fingerprint(certificate);
+    wolfSSL_X509_free(certificate);
+    return fingerprint;
+}
+
+bool LoadHostKey(WOLFSSL_CTX* context, const KBytes& certificate, const KBytes& key, bool pem) {
+    const int format = pem ? WOLFSSL_FILETYPE_PEM : WOLFSSL_FILETYPE_ASN1;
+    const int certLoaded = pem ? wolfSSL_CTX_use_certificate_chain_buffer_format(context, &certificate[0],
+                                         static_cast<long>(certificate.size()), format) :
+                                 wolfSSL_CTX_use_certificate_buffer(context, &certificate[0],
+                                         static_cast<long>(certificate.size()), format);
+    return certLoaded == WOLFSSL_SUCCESS &&
+        wolfSSL_CTX_use_PrivateKey_buffer(context, &key[0], static_cast<long>(key.size()), format) == WOLFSSL_SUCCESS &&
+        wolfSSL_CTX_check_private_key(context) == WOLFSSL_SUCCESS;
+}
+
+bool LoadCustomCertificate(const KSetup& setup, KBytes& certificate, KBytes& key, std::string& fingerprint) {
+    const size_t pemLimit = 128 * 1024;
+    if (!TlsReady() || !KReadFile(setup.certificateFile.c_str(), certificate, pemLimit) || certificate.empty() ||
+        !KReadFile(setup.privateKeyFile.c_str(), key, pemLimit) || key.empty()) return false;
+    WOLFSSL_CTX* context = wolfSSL_CTX_new(wolfTLSv1_3_server_method());
+    if (!context) return false;
+    const bool usable = LoadHostKey(context, certificate, key, true);
+    wolfSSL_CTX_free(context);
+    if (!usable) return false;
+    WOLFSSL_X509* leaf = wolfSSL_X509_load_certificate_buffer(&certificate[0], static_cast<int>(certificate.size()), WOLFSSL_FILETYPE_PEM);
+    if (!leaf) return false;
+    if (!IsGeneratedCertificate(leaf)) fingerprint = Fingerprint(leaf);
+    wolfSSL_X509_free(leaf);
+    return !fingerprint.empty();
+}
+
+int AlgorithmOrder(const KAlgorithmPolicy& policy, int count, int* order, int& preferred) {
+    int used = 0;
+    for (int index = 0; index < count; ++index)
+        if ((policy.preferred & ~policy.disallowed) & (1UL << index)) order[used++] = index;
+    preferred = used;
+    for (int index = 0; index < count; ++index)
+        if (!((policy.preferred | policy.disallowed) & (1UL << index))) order[used++] = index;
+    return used;
+}
+
+bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privateKey, bool pem,
+              bool verifySystem, const std::string& dns,
+              const volatile LONG* cancel, const KSetup* options = NULL) {
+    if (!TlsReady()) return false;
+    const bool server = certificate != NULL;
+    const bool datagrams = options && options->udp;
+    channel.tls = new KSecureStream(channel.socket, datagrams);
+    KSecureStream& tls = *channel.tls;
+    WOLFSSL_METHOD* method = datagrams ? (server ? wolfDTLSv1_3_server_method() : wolfDTLSv1_3_client_method()) :
+                                        (server ? wolfTLSv1_3_server_method() : wolfTLSv1_3_client_method());
+    tls.context = wolfSSL_CTX_new(method);
+    if (!tls.context) return false;
+    static const char* cipherNames[KCipherCount] = {
+        "TLS13-AES128-GCM-SHA256", "TLS13-AES256-GCM-SHA384", "TLS13-CHACHA20-POLY1305-SHA256"
+    };
+    int cipherOrder[KCipherCount], preferredCiphers;
+    const int cipherCount = AlgorithmOrder(options ? options->ciphers : KAlgorithmPolicy(),
+                                           KCipherCount, cipherOrder, preferredCiphers);
+    std::string ciphers;
+    for (int index = 0; index < cipherCount; ++index) {
+        if (index) ciphers += ':';
+        ciphers += cipherNames[cipherOrder[index]];
+    }
+    if (!cipherCount || wolfSSL_CTX_set_cipher_list(tls.context, ciphers.c_str()) != WOLFSSL_SUCCESS) return false;
+    if (server && !preferredCiphers && wolfSSL_CTX_UseClientSuites(tls.context) != 0) return false;
+
+    static const int groupIds[KGroupCount] = {
+        WOLFSSL_SECP256R1MLKEM768, WOLFSSL_X25519MLKEM768, WOLFSSL_SECP384R1MLKEM1024,
+        WOLFSSL_ECC_X25519, WOLFSSL_ECC_SECP256R1, WOLFSSL_ECC_SECP384R1
+    };
+    int groups[KGroupCount], groupCount = 0, preferredGroups = 0;
+    if (options) {
+        int groupOrder[KGroupCount];
+        groupCount = AlgorithmOrder(options->groups, KGroupCount, groupOrder, preferredGroups);
+        for (int index = 0; index < groupCount; ++index) groups[index] = groupIds[groupOrder[index]];
+        if (!groupCount || wolfSSL_CTX_set_groups(tls.context, groups, groupCount) != WOLFSSL_SUCCESS) return false;
+    }
+    wolfSSL_SetIORecv(tls.context, WolfRead);
+    wolfSSL_SetIOSend(tls.context, WolfWrite);
+    // Netplay clients compare the server certificate fingerprint before sending lobby data.
+    wolfSSL_CTX_set_verify(tls.context, verifySystem ? WOLFSSL_VERIFY_PEER : WOLFSSL_VERIFY_NONE, NULL);
+    if (server) {
+        if (!LoadHostKey(tls.context, *certificate, *privateKey, pem) ||
+            wolfSSL_CTX_no_ticket_TLSv13(tls.context) != 0) return false;
+    } else if (verifySystem && wolfSSL_CTX_load_system_CA_certs(tls.context) != WOLFSSL_SUCCESS) return false;
+    tls.session = wolfSSL_new(tls.context);
+    if (!tls.session) return false;
+    if (!server && options) {
+        // Offer preferred shares first. The server may request any other allowed group.
+        const int shares = preferredGroups ? preferredGroups : groupCount;
+        for (int index = 0; index < shares; ++index)
+            if (wolfSSL_UseKeyShare(tls.session, static_cast<word16>(groups[index])) != WOLFSSL_SUCCESS) return false;
+    }
+    wolfSSL_SetIOReadCtx(tls.session, &tls);
+    wolfSSL_SetIOWriteCtx(tls.session, &tls);
+    if (datagrams) {
+        sockaddr_in route;
+        int routeLength = sizeof(route);
+        if (getpeername(channel.socket, reinterpret_cast<sockaddr*>(&route), &routeLength) ||
+            wolfSSL_dtls_set_peer(tls.session, &route, routeLength) != WOLFSSL_SUCCESS) return false;
+        wolfSSL_dtls_set_using_nonblock(tls.session, 1);
+        wolfSSL_dtls13_set_send_more_acks(tls.session, 1);
+        if (wolfSSL_dtls_set_mtu(tls.session, 1150) < 0) return false;
+    }
+    if (verifySystem && !dns.empty()) {
+        if (inet_addr(dns.c_str()) == INADDR_NONE) {
+            if (wolfSSL_check_domain_name(tls.session, dns.c_str()) != WOLFSSL_SUCCESS ||
+                wolfSSL_UseSNI(tls.session, WOLFSSL_SNI_HOST_NAME, dns.c_str(), static_cast<unsigned short>(dns.size())) != WOLFSSL_SUCCESS)
+                return false;
+        } else if (wolfSSL_check_ip_address(tls.session, dns.c_str()) != WOLFSSL_SUCCESS) return false;
+    }
+    DWORD started = GetTickCount();
+    while (!(cancel && *cancel) && GetTickCount() - started < setupTimeout) {
+        const int status = server ? wolfSSL_accept(tls.session) : wolfSSL_connect(tls.session);
+        if (status == WOLFSSL_SUCCESS) {
+            const char* version = wolfSSL_get_version(tls.session);
+            const char* cipher = wolfSSL_get_cipher_name(tls.session);
+            const int groupId = wolfSSL_get_negotiated_group(tls.session);
+            const char* group = groupId > 0 ? wolfSSL_group_to_name(tls.session, groupId) : NULL;
+            tls.details = version ? version : "Encrypted";
+            if (cipher && *cipher) tls.details += std::string("  ") + cipher;
+            if (group && *group) tls.details += std::string("  ") + group;
+            return true;
+        }
+        int error = wolfSSL_get_error(tls.session, status);
+        if ((error != WOLFSSL_ERROR_WANT_READ && error != WOLFSSL_ERROR_WANT_WRITE) ||
+            !Wait(channel.socket, error == WOLFSSL_ERROR_WANT_WRITE, started, setupTimeout, cancel)) return false;
+    }
+    return false;
+}
+#else
+bool RandomBytes(BYTE*, unsigned) { return false; }
+bool StartTls(KChannel&, const KBytes*, const KBytes*, bool, bool, const std::string&, const volatile LONG*,
+              const KSetup* = NULL) { return false; }
+#endif
+
+const char gameplayMarker[] = "VNKGAME2";
+const BYTE tlsHandshake = 0x16;
+
+bool CombineForce(int& force, int other) {
+    if (other < 0) return true;
+    if (force >= 0 && force != other) return false;
+    force = other;
+    return true;
+}
+
+int PeekProtocol(SOCKET socket, DWORD timeout, const volatile LONG* cancel) {
+    BYTE first;
+    bool waitWrite;
+    if (!Wait(socket, false, GetTickCount(), timeout, cancel) ||
+        ChannelIO(socket, &first, 1, false, waitWrite, true) != 1) return -1;
+    return first;
+}
+
+void UsePlainTransport(KConnection& peer, SOCKET socket) {
+    peer.Close();
+    peer.control.socket = socket;
+}
+
+bool StartPeerTls(KChannel& channel, const KSetup& setup, bool verifySystem, const std::string& dns,
+                  const volatile LONG* cancel) {
+    BYTE marker = tlsHandshake;
+    return (!setup.udp || Transfer(channel, &marker, 1, true, GetTickCount(), setupTimeout, cancel)) &&
+        StartTls(channel, NULL, NULL, false, verifySystem, dns, cancel, &setup);
+}
+
+bool ConnectDirectory(Connection& directory, const std::string& address, bool secure, const volatile LONG* cancel) {
+    directory.value.control.socket = Dial(address, secure ? 7847 : 7846, 1500, cancel);
+    return directory.value.Open() && (!secure || StartTls(directory.value.control, NULL, NULL, false, true,
+        address.substr(0, address.find(':')), cancel));
+}
+}
+
+SOCKET KNetwork::DialGame(const sockaddr_in& endpoint) {
+    if (!setup.udp) return Dial(endpoint, setupTimeout, &cancel);
+    KUdpBridge* bridge = new KUdpBridge;
+    const SOCKET socket = bridge->Connect(endpoint, &cancel);
+    if (socket == INVALID_SOCKET) delete bridge;
+    else udpGuests.push_back(bridge);
+    return socket;
+}
+
+bool KNetwork::ConnectGameTransport(KConnection& peer, const KBytes& packet) {
+    if (packet.empty() || packet[0] > KEncryptAll) return false;
+    const BYTE mode = packet[0];
+    if (mode == KEncryptAll) return packet.size() == 1;
+    if (packet.size() != 33) return false;
+    BYTE binding[sizeof(gameplayMarker) - 1 + 32];
+    memcpy(binding, gameplayMarker, sizeof(gameplayMarker) - 1);
+    memcpy(binding + sizeof(gameplayMarker) - 1, &packet[1], 32);
+    Socket plain(DialGame(hostEndpoint));
+    const DWORD started = GetTickCount();
+    BYTE accepted;
+    if (plain.value == INVALID_SOCKET || !Transfer(plain.value, binding, sizeof(binding), true, started, setupTimeout, &cancel) ||
+        !Transfer(peer.control, &accepted, 1, false, started, setupTimeout, &cancel) || accepted != mode) return false;
+    if (mode == KEncryptNone) UsePlainTransport(peer, plain.Take());
+    else peer.gameplay.socket = plain.Take();
+    return true;
+}
+
+namespace {
+bool SendLine(const KChannel& socket, const std::string& text) {
     return Transfer(socket, const_cast<char*>(text.data()), text.size(), true, GetTickCount(), 1500, NULL);
 }
 
-bool ReadLine(SOCKET socket, std::string& line, DWORD started, const volatile LONG* cancel = NULL) {
+bool ReadLine(const KChannel& socket, std::string& line, DWORD started, const volatile LONG* cancel = NULL) {
     line = "";
     char byte;
     while (line.size() < 1536 && Transfer(socket, &byte, 1, false, started, 1800, cancel)) {
@@ -274,38 +733,54 @@ bool Unhex(const std::string& line, size_t start, size_t end, std::string& text)
     return true;
 }
 
-std::string DirectoryRequest(SOCKET socket, const std::string& message) {
+std::string DirectoryRequest(const KChannel& socket, const std::string& message) {
     std::string reply;
-    if (socket == INVALID_SOCKET || !SendLine(socket, message) || !ReadLine(socket, reply, GetTickCount())) return "";
+    if (socket.socket == INVALID_SOCKET || !SendLine(socket, message) || !ReadLine(socket, reply, GetTickCount())) return "";
     return reply;
 }
 
-std::string Register(SOCKET socket, SOCKET listener, const KSetup& setup, const volatile LONG* cancel) {
+std::string Register(const KChannel& socket, SOCKET listener, const KSetup& setup,
+                     const std::string& fingerprint, KUdpBridge* udp, const volatile LONG* cancel) {
     char fields[40];
-    sprintf(fields, "HOST4\t%u\t%d\t", setup.port, setup.maxPlayers);
+    sprintf(fields, "%s\t%u\t%d\t", udp ? (socket.tls ? "HOST7" : "HOSTUDP") :
+                                         socket.tls ? "HOST6" : "HOST4", setup.port, setup.maxPlayers);
     std::string nickname = Clean(setup.nick, 32);
     if (nickname.empty()) nickname = "Player";
     std::string message = fields + Hex(ConvertText(Clean(setup.title, 160), CP_ACP, CP_UTF8)) + "\t" +
         Hex(ConvertText(nickname, CP_ACP, CP_UTF8));
+    if (socket.tls) {
+        message += '\t';
+        message += static_cast<char>('0' + setup.encryption);
+        message += setup.forceEncryption ? "\t1\t" : "\t0\t";
+        message += fingerprint;
+    }
     std::string reply;
-    if (socket == INVALID_SOCKET || !SendLine(socket, message + "\n") || !ReadLine(socket, reply, GetTickCount(), cancel)) return "";
+    if (!SendLine(socket, message + "\n") || !ReadLine(socket, reply, GetTickCount(), cancel)) return "";
     if (reply.compare(0, 7, "VERIFY\t")) return reply == "OK" ? "ERR_VERSION" : reply;
     std::string nonce;
-    if (reply.size() != 39 || !Unhex(reply, 7, reply.size(), nonce)) return "";
-    const std::string proof = "VNPROOF\t" + reply.substr(7) + "\n";
+    if (reply.size() != (udp ? 72 : 39) || !Unhex(reply, 7, 39, nonce)) return "";
+    const std::string proof = "VNPROOF\t" + reply.substr(7, 32) + "\n";
+    if (udp) {
+        std::string cookie;
+        if (reply[39] != '\t' || !Unhex(reply, 40, 72, cookie)) return "";
+        udp->SetProof("VNPROBE\t" + reply.substr(40) + "\n", proof);
+        const bool received = ReadLine(socket, reply, GetTickCount(), cancel);
+        udp->SetProof("", "");
+        return received ? reply : "ERR_PORT";
+    }
     const char probe[] = "VNPROBE\n";
     bool answered = false;
     DWORD started = GetTickCount();
     while (!*cancel && GetTickCount() - started < 6500) {
         fd_set readable;
         FD_ZERO(&readable);
-        FD_SET(socket, &readable);
+        FD_SET(socket.socket, &readable);
         FD_SET(listener, &readable);
         timeval wait = { 0, 100000 };
         const int ready = select(0, &readable, NULL, NULL, &wait);
         if (ready == SOCKET_ERROR) return "";
         if (!ready) continue;
-        if (FD_ISSET(socket, &readable)) {
+        if (FD_ISSET(socket.socket, &readable)) {
             if (!ReadLine(socket, reply, GetTickCount(), cancel)) return "";
             return reply == "OK" && !answered ? "ERR_PORT" : reply;
         }
@@ -331,45 +806,66 @@ std::string Clean(const std::string& text, size_t limit) {
 KNetwork KNet;
 volatile LONG KTyping = 0;
 
-int KPacketReader::Poll(SOCKET socket, BYTE type, size_t limit) {
+int KPacketReader::Poll(const KConnection& peer, BYTE type, size_t limit) {
+    const size_t prefix = GamePrefix(peer, type);
+    const KChannel& first = prefix ? peer.gameplay : peer.control;
     while (headerSize < sizeof(header)) {
-        int count = recv(socket, reinterpret_cast<char*>(header + headerSize), sizeof(header) - headerSize, 0);
-        if (count <= 0) return count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+        int count = ChannelIO(first, header + headerSize, sizeof(header) - headerSize, false, waitWrite);
+        if (count <= 0) return count;
         headerSize += count;
     }
     const size_t length = Get32(header + 1);
-    if (header[0] != type || length > limit) return -1;
+    if (header[0] != type || length > limit || (prefix && length < prefix + EmptySuffix(type))) return -1;
     body.resize(length);
+    while (bodySize < prefix) {
+        int count = ChannelIO(first, &body[bodySize], static_cast<int>(prefix - bodySize), false, waitWrite);
+        if (count <= 0) return count;
+        bodySize += count;
+    }
+    if (prefix) {
+        if (length == prefix + EmptySuffix(type)) {
+            if (length > prefix) memset(&body[prefix], 0, length - prefix);
+            return 1;
+        }
+        while (bindingSize < sizeof(binding)) {
+            int count = ChannelIO(peer.control, binding + bindingSize, sizeof(binding) - bindingSize, false, waitWrite);
+            if (count <= 0) return count;
+            bindingSize += count;
+        }
+        if (memcmp(binding, header, sizeof(header)) || memcmp(binding + sizeof(header), &body[0], 4)) return -1;
+    }
     while (bodySize < length) {
-        int count = recv(socket, reinterpret_cast<char*>(&body[bodySize]), static_cast<int>(length - bodySize), 0);
-        if (count <= 0) return count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK ? 0 : -1;
+        int count = ChannelIO(peer.control, &body[bodySize], static_cast<int>(length - bodySize), false, waitWrite);
+        if (count <= 0) return count;
         bodySize += count;
     }
     return 1;
 }
 
 void KPacketReader::Reset() {
-    headerSize = bodySize = 0;
+    headerSize = bodySize = bindingSize = 0;
     body.clear();
 }
 
 KSetup::KSetup() : host(false), romTransfer(false), stateTransfer(false), separateDelay(false),
                    allowSpectators(false), allowLateJoin(false), spectate(false), backBuffer(false),
-                   inputDelay(-1), players(2), maxPlayers(KMaxPlayers), port(10000) {
+                   inputDelay(-1), players(2), maxPlayers(KMaxPlayers), port(10000), encryption(KEncryptNone),
+                   forceEncryption(false), listedLegacy(false), udp(false), directoryTls(false) {
     memset(identity, 0, sizeof(identity));
     memset(settings, 0, sizeof(settings));
     memset(delay, 0, sizeof(delay));
 }
 
-KNetwork::KNetwork() : worker(NULL), admissionWorker(NULL), listener(INVALID_SOCKET),
+KNetwork::KNetwork() : customCertificateFailed(false), trustDecision(0), encryptionReady(0),
+                       worker(NULL), admissionWorker(NULL), listener(INVALID_SOCKET), udpHost(NULL),
                        sequence(0), submitted(0), inputStart(0), lastFrameTime(0), frameStarted(false),
                        self(0), cancel(0), result(0), waiting(0), waitingSpectators(0), active(0),
                        dropped(0), startRequested(0), separateDelay(0), inputDelay(-1), waitingSlot(-1),
                        windowChatReset(false), kailleraParent(NULL), kailleraNes(NULL) {
-    for (int i = 0; i < 3; ++i) peers[i] = INVALID_SOCKET;
     for (int p = 0; p < 4; ++p) ping[p] = -1;
     memset(localInputs, 0, sizeof(localInputs));
     memset(inputReady, 0, sizeof(inputReady));
+    spectators.reserve(spectatorLimit);
     InitializeCriticalSection(&chatLock);
 }
 
@@ -380,6 +876,25 @@ bool KNetwork::Begin(const KSetup& request) {
     setup = request;
     if (setup.maxPlayers < 2 || setup.maxPlayers > KMaxPlayers) setup.maxPlayers = KMaxPlayers;
     error = "";
+    customCertificateFailed = false;
+#ifdef VNK_WOLFSSL
+    if (!setup.ciphers.HasAllowed(KCipherCount) || !setup.groups.HasAllowed(KGroupCount)) {
+        error = "Allow at least one cipher and one key exchange group in Encryption settings.";
+        return false;
+    }
+    if (setup.host) {
+        if (!setup.certificateFile.empty()) {
+            if (!LoadCustomCertificate(setup, hostCertificate, hostPrivateKey, hostFingerprint)) {
+                customCertificateFailed = true;
+                error = "Could not load the custom TLS certificate and its matching private key.";
+                return false;
+            }
+        } else if (!NewHostCertificate(hostCertificate, hostPrivateKey, hostFingerprint)) {
+            error = "Could not create the host's TLS certificate.";
+            return false;
+        }
+    }
+#endif
     SetSeparateDelay(request.separateDelay);
     SetInputDelay(request.inputDelay);
     KAtomicSet(&waitingSlot, request.host ? 0 : -1);
@@ -387,6 +902,7 @@ bool KNetwork::Begin(const KSetup& request) {
     for (int p = 0; p < 4; ++p) KAtomicSet(&ping[p], p == 0 && request.host ? 0 : -1);
     unsigned id;
     worker = reinterpret_cast<HANDLE>(_beginthreadex(NULL, 0, SetupThread, this, 0, &id));
+    if (!worker) error = "Could not start the network worker.";
     return worker != NULL;
 }
 
@@ -425,6 +941,189 @@ bool KNetwork::Run() {
     return setup.host ? RunHost() : RunClient();
 }
 
+bool KNetwork::ResolveLobbyMode(const KConnection& candidate, KEncryption& mode) const {
+    int forced = setup.forceEncryption ? static_cast<int>(setup.encryption) : -1;
+    if (!CombineForce(forced, candidate.forcedMode)) return false;
+    bool legacy = candidate.Open() && !candidate.control.tls;
+    for (int i = 0; i < KMaxPlayers - 1; ++i) {
+        if (!peers[i].Open()) continue;
+        if (!CombineForce(forced, peers[i].forcedMode)) return false;
+        legacy = legacy || !peers[i].control.tls;
+    }
+    for (size_t viewer = 0; viewer < spectators.size(); ++viewer) {
+        const KConnection& peer = spectators[viewer].connection;
+        if (!CombineForce(forced, peer.forcedMode)) return false;
+        legacy = legacy || !peer.control.tls;
+    }
+    mode = forced < 0 ? setup.encryption : static_cast<KEncryption>(forced);
+    return !legacy || mode == KEncryptNone;
+}
+
+bool KNetwork::AcceptPeer(SOCKET listener, KConnection& peer, bool running) {
+    if (!pendingSockets.empty()) {
+        peer.control.socket = pendingSockets.front();
+        pendingSockets.erase(pendingSockets.begin());
+    } else {
+        if (!Wait(listener, false, GetTickCount(), 150, &cancel)) return false;
+        peer.control.socket = accept(listener, NULL, NULL);
+    }
+    if (!peer.Open() || !Configure(peer.control.socket)) return false;
+    if (hostCertificate.empty()) return setup.encryption == KEncryptNone;
+    const int protocol = PeekProtocol(peer.control.socket, 1500, &cancel);
+    KEncryption mode = setup.encryption;
+    if (protocol == Hello) {
+        // A legacy peer can only stay if the host can return to plaintext when a forced guest leaves.
+        return setup.encryption == KEncryptNone && (running || ResolveLobbyMode(peer, mode));
+    }
+    if (protocol != tlsHandshake) return false;
+    BYTE marker;
+    if (setup.udp && !Transfer(peer.control, &marker, 1, false, GetTickCount(), setupTimeout, &cancel)) return false;
+    if (!StartTls(peer.control, &hostCertificate, &hostPrivateKey, !setup.certificateFile.empty(),
+                  false, "", &cancel, &setup)) return false;
+    KBytes policy;
+    if (!ReceivePacket(peer, EncryptionPolicy, policy, 1, setupTimeout, &cancel) || policy.size() != 1 ||
+        (policy[0] != 255 && policy[0] > KEncryptAll)) return false;
+    peer.forcedMode = policy[0] == 255 ? -1 : policy[0];
+    const bool accepted = running ? peer.forcedMode < 0 || peer.forcedMode == mode : ResolveLobbyMode(peer, mode);
+    return SendPacket(peer, EncryptionPolicy, KBytes(1, accepted ? static_cast<BYTE>(mode) : 255), setupTimeout, &cancel) && accepted;
+}
+
+bool KNetwork::SetPeerTransport(SOCKET listener, KConnection& peer, KEncryption mode) {
+    if (!peer.control.tls) return mode == KEncryptNone;
+    KBytes packet(1, static_cast<BYTE>(mode));
+    if (mode == KEncryptAll) return SendPacket(peer, Transport, packet, setupTimeout, &cancel);
+    BYTE token[32];
+    if (!RandomBytes(token, sizeof(token))) return false;
+    Append(packet, token, sizeof(token));
+    if (!SendPacket(peer, Transport, packet, setupTimeout, &cancel)) return false;
+    const DWORD started = GetTickCount();
+    while (Wait(listener, false, started, setupTimeout, &cancel)) {
+        Socket candidate(accept(listener, NULL, NULL));
+        if (candidate.value == INVALID_SOCKET || !Configure(candidate.value)) continue;
+        const int first = PeekProtocol(candidate.value, 2000, &cancel);
+        if ((first == tlsHandshake || first == Hello) && pendingSockets.size() < 16) {
+            // Admit the next guest after pairing this guest's second connection.
+            pendingSockets.push_back(candidate.value);
+            candidate.Take();
+            continue;
+        }
+        BYTE binding[sizeof(gameplayMarker) - 1 + sizeof(token)];
+        if (first != gameplayMarker[0] ||
+            !Transfer(candidate.value, binding, sizeof(binding), false, started, setupTimeout, &cancel) ||
+            memcmp(binding, gameplayMarker, sizeof(gameplayMarker) - 1) ||
+            memcmp(binding + sizeof(gameplayMarker) - 1, token, sizeof(token))) continue;
+        BYTE accepted = static_cast<BYTE>(mode);
+        if (!Transfer(peer.control, &accepted, 1, true, started, setupTimeout, &cancel)) return false;
+        if (mode == KEncryptNone) UsePlainTransport(peer, candidate.Take());
+        else peer.gameplay.socket = candidate.Take();
+        return true;
+    }
+    return false;
+}
+
+bool KNetwork::ConnectLobby(KConnection& peer) {
+    if (setup.listedLegacy && (!setup.forceEncryption || setup.encryption == KEncryptNone)) return true;
+#ifdef VNK_WOLFSSL
+    if (!StartPeerTls(peer.control, setup, false, "", &cancel)) {
+        if (!setup.expectedFingerprint.empty() || !setup.forceEncryption || setup.encryption != KEncryptNone) {
+            error = "Could not establish an encrypted lobby with the host.";
+            return false;
+        }
+        peer.Close();
+        peer.control.socket = DialGame(hostEndpoint);
+        return peer.Open();
+    }
+    bool generated = false;
+    const std::string fingerprint = PeerFingerprint(peer.control, &generated);
+    if (fingerprint.empty()) return false;
+    if (!setup.expectedFingerprint.empty() && fingerprint != setup.expectedFingerprint) {
+        error = "The host's TLS certificate differs from its ZBattle II listing.";
+        return false;
+    }
+    if (!generated) {
+        // A directory pin identifies the endpoint even when its listing uses a numeric IP address.
+        const std::string name = setup.expectedFingerprint.empty() ? setup.address.substr(0, setup.address.find(':')) : "";
+        peer.Close();
+        peer.control.socket = DialGame(hostEndpoint);
+        if (!peer.Open()) return false;
+        if (!StartPeerTls(peer.control, setup, true, name, &cancel)) {
+            peer.Close(); // The host can admit other guests while this user decides.
+            pendingFingerprint = fingerprint;
+            KAtomicSet(&trustDecision, 1);
+            while (!cancel && trustDecision == 1) Sleep(25);
+            if (cancel || trustDecision != 2) {
+                error = "The host's custom TLS certificate was declined.";
+                return false;
+            }
+            peer.control.socket = DialGame(hostEndpoint);
+            if (!peer.Open() || !StartPeerTls(peer.control, setup, false, "", &cancel)) return false;
+        }
+        if (PeerFingerprint(peer.control) != fingerprint) {
+            error = "The host's TLS certificate changed during connection.";
+            return false;
+        }
+    }
+    const BYTE requested = setup.forceEncryption ? static_cast<BYTE>(setup.encryption) : 255;
+    KBytes reply;
+    if (!SendPacket(peer, EncryptionPolicy, KBytes(1, requested), setupTimeout, &cancel) ||
+        !ReceivePacket(peer, EncryptionPolicy, reply, 1, setupTimeout, &cancel) || reply.size() != 1) return false;
+    if (reply[0] > KEncryptAll || (setup.forceEncryption && reply[0] != requested)) {
+        error = "The forced encryption level conflicts with the host, another guest, or the running game.";
+        return false;
+    }
+    setup.expectedFingerprint = fingerprint;
+    return true;
+#else
+    return setup.encryption == KEncryptNone;
+#endif
+}
+
+bool WaitingPeer(const KConnection& peer) {
+    char probe;
+    bool waitWrite;
+    return ChannelIO(peer.control, &probe, 1, false, waitWrite, true) == 0;
+}
+
+void AddConnectionDescription(std::string& info, const char* name, const KConnection& peer, bool udp) {
+    if (!peer.Open()) return;
+    if (!info.empty()) info += "\r\n";
+    info += name;
+    info += udp ? "  UDP  " : "  TCP  ";
+#ifdef VNK_WOLFSSL
+    if (peer.control.tls) {
+        info += peer.control.tls->details;
+        if (peer.gameplay.socket != INVALID_SOCKET) info += "  + plaintext gameplay";
+        return;
+    }
+#endif
+    info += "Plaintext";
+}
+
+void KNetwork::UpdateConnectionInfo(const KConnection* host) {
+    std::string info;
+    if (setup.host) {
+        char label[24];
+        for (int slot = 1; slot < KMaxPlayers; ++slot) {
+            sprintf(label, "Player %d", slot + 1);
+            AddConnectionDescription(info, label, peers[slot - 1], setup.udp);
+        }
+        for (size_t index = 0; index < spectators.size(); ++index) {
+            sprintf(label, "Spectator %d", static_cast<int>(index + 1));
+            AddConnectionDescription(info, label, spectators[index].connection, setup.udp);
+        }
+    } else AddConnectionDescription(info, "Host", host ? *host : peers[0], setup.udp);
+    EnterCriticalSection(&chatLock);
+    connectionInfo.swap(info);
+    LeaveCriticalSection(&chatLock);
+}
+
+std::string KNetwork::ConnectionInfo() {
+    EnterCriticalSection(&chatLock);
+    std::string info = connectionInfo;
+    LeaveCriticalSection(&chatLock);
+    return info;
+}
+
 bool KNetwork::UpdateWaitingPeer(int slot, bool separate, bool starting, int& delay) {
     KBytes status;
     status.push_back(separate ? 1 : 0);
@@ -432,7 +1131,7 @@ bool KNetwork::UpdateWaitingPeer(int slot, bool separate, bool starting, int& de
     status.push_back(static_cast<BYTE>(slot));
     for (int i = 0; i < 4; ++i) Put32(status, static_cast<DWORD>(ping[i]));
     KBytes choice;
-    SOCKET peer = peers[slot - 1];
+    const KConnection& peer = peers[slot - 1];
     if (!SendPacket(peer, Waiting, status, 1800, &cancel) ||
         !ReceivePacket(peer, Waiting, choice, 1, 1800, &cancel) || choice.size() != 1) return false;
     if (choice[0] > KMaxDelay && choice[0] != 255) return false;
@@ -440,9 +1139,9 @@ bool KNetwork::UpdateWaitingPeer(int slot, bool separate, bool starting, int& de
     return true;
 }
 
-bool KNetwork::ReadAdmission(SOCKET socket, bool running, bool full, KAdmission& admission) {
+bool KNetwork::ReadAdmission(const KConnection& socket, bool running, bool full, KAdmission& admission) {
     KBytes hello;
-    if (!Configure(socket) || !ReceivePacket(socket, Hello, hello, 70, 1500, &cancel) ||
+    if (!ReceivePacket(socket, Hello, hello, 70, 1500, &cancel) ||
         hello.size() < 38) return false;
     BYTE rejection = 0;
     const bool extended = (hello[4] & ExtendedJoin) != 0;
@@ -491,7 +1190,7 @@ bool KNetwork::SendWelcome(const KAdmission& admission, int slot, bool running,
     const bool extended = running || admission.spectator;
     if (extended) Put32(welcome, sequence);
     const KBytes noRom;
-    const SOCKET socket = admission.socket;
+    const KConnection& socket = admission.connection;
     return SendPacket(socket, extended ? Joined : Welcome, welcome, setupTimeout, &cancel) &&
            SendPacket(socket, RomImage, admission.needsRom ? setup.rom : noRom, fileTimeout, &cancel) &&
            SendPacket(socket, Save, save, setupTimeout, &cancel) &&
@@ -499,25 +1198,41 @@ bool KNetwork::SendWelcome(const KAdmission& admission, int slot, bool running,
 }
 
 bool KNetwork::RunHost() {
-    Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-    if (listener.value == INVALID_SOCKET || !Configure(listener.value)) return false;
-    sockaddr_in local;
-    memset(&local, 0, sizeof(local));
-    local.sin_family = AF_INET;
-    local.sin_port = htons(setup.port);
-    int exclusive = 1;
-    setsockopt(listener.value, SOL_SOCKET, ~SO_REUSEADDR, reinterpret_cast<char*>(&exclusive), sizeof(exclusive));
-    if (bind(listener.value, reinterpret_cast<sockaddr*>(&local), sizeof(local)) || listen(listener.value, 3)) {
-        error = "Could not listen on the game port.";
-        return false;
+    Socket listener;
+    if (setup.udp) {
+        udpHost = new KUdpBridge;
+        listener.Reset(udpHost->Listen(setup.port));
+        if (listener.value == INVALID_SOCKET) { error = "Could not listen on the UDP game port."; return false; }
+    } else {
+        listener.Reset(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+        if (listener.value == INVALID_SOCKET || !Configure(listener.value)) return false;
+        sockaddr_in local;
+        memset(&local, 0, sizeof(local));
+        local.sin_family = AF_INET;
+        local.sin_port = htons(setup.port);
+        int exclusive = 1;
+        setsockopt(listener.value, SOL_SOCKET, ~SO_REUSEADDR, reinterpret_cast<char*>(&exclusive), sizeof(exclusive));
+        if (bind(listener.value, reinterpret_cast<sockaddr*>(&local), sizeof(local)) || listen(listener.value, 3)) {
+            error = "Could not listen on the TCP game port.";
+            return false;
+        }
     }
 
-    Socket directory;
+    Connection directory;
     if (!setup.directory.empty()) {
-        directory.Reset(Dial(setup.directory, 7846, 1500, &cancel));
-        std::string reply = Register(directory.value, listener.value, setup, &cancel);
+        if (setup.encryption != KEncryptNone && !setup.directoryTls) {
+            error = "Check TLS directory to list a game that uses encryption.";
+            return false;
+        }
+        if (!ConnectDirectory(directory, setup.directory, setup.directoryTls, &cancel)) {
+            error = "Could not connect to the directory. For TLS, check the port and server certificate.";
+            return false;
+        }
+        std::string reply = Register(directory.value.control, listener.value, setup, hostFingerprint, udpHost, &cancel);
         if (reply != "OK") {
-            if (reply == "ERR_PORT") error = "The directory could not verify your TCP game port. Check port forwarding or clear List my game.";
+            if (reply == "ERR_PORT") error = setup.udp ?
+                "The directory could not verify your UDP game port. Check UDP port forwarding." :
+                "The directory could not verify your TCP game port. Check TCP port forwarding.";
             else error = "Could not list the game. Check the directory address and version or clear List my game.";
             return false;
         }
@@ -533,10 +1248,8 @@ bool KNetwork::RunHost() {
     int publishedPlayers = player;
     while (!cancel) {
         for (int i = 0; i < player - 1; ++i) {
-            char probe;
-            int status = recv(peers[i], &probe, 1, MSG_PEEK);
-            if (status == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) continue;
-            closesocket(peers[i]);
+            if (WaitingPeer(peers[i])) continue;
+            peers[i].Close();
             --player;
             for (int j = i; j < player - 1; ++j) {
                 peers[j] = peers[j + 1];
@@ -545,28 +1258,28 @@ bool KNetwork::RunHost() {
                 names[j + 1] = names[j + 2];
                 KAtomicSet(&ping[j + 1], ping[j + 2]);
             }
-            peers[player - 1] = INVALID_SOCKET;
+            peers[player - 1] = KConnection();
             KAtomicSet(&ping[player], -1);
             KAtomicSet(&waiting, player);
             KAtomicSet(&startRequested, 0);
+            UpdateConnectionInfo();
             --i;
         }
         for (size_t viewer = 0; viewer < spectators.size();) {
-            char probe;
-            if (recv(spectators[viewer].socket, &probe, 1, MSG_PEEK) == SOCKET_ERROR &&
-                WSAGetLastError() == WSAEWOULDBLOCK) ++viewer;
+            if (WaitingPeer(spectators[viewer].connection)) ++viewer;
             else {
-                closesocket(spectators[viewer].socket);
+                spectators[viewer].connection.Close();
                 spectators.erase(spectators.begin() + viewer);
                 KAtomicSet(&waitingSpectators, static_cast<LONG>(spectators.size()));
+                UpdateConnectionInfo();
                 if (!CanStart()) KAtomicSet(&startRequested, 0);
             }
         }
-        if (directory.value != INVALID_SOCKET &&
+        if (directory.value.Open() &&
             (GetTickCount() - heartbeat >= 5000 || publishedPlayers != player)) {
             char command[24] = "PING\n";
             if (publishedPlayers != player) sprintf(command, "COUNT\t%d\n", player);
-            if (DirectoryRequest(directory.value, command) != "OK") {
+            if (DirectoryRequest(directory.value.control, command) != "OK") {
                 error = "The waiting-game directory connection was lost.";
                 return false;
             }
@@ -578,7 +1291,7 @@ bool KNetwork::RunHost() {
             for (int p = 1; p < player; ++p) {
                 int millis = MeasurePing(peers[p - 1], &cancel, 1);
                 if (millis >= 0) KAtomicSet(&ping[p], millis);
-                else shutdown(peers[p - 1], SD_BOTH);
+                else shutdown(peers[p - 1].control.socket, SD_BOTH);
             }
             lastPing = GetTickCount();
         }
@@ -586,21 +1299,23 @@ bool KNetwork::RunHost() {
             for (int p = 1; p < player; ++p) {
                 int choice;
                 if (!UpdateWaitingPeer(p, player > 2 && SeparateDelay(), false, choice))
-                    shutdown(peers[p - 1], SD_BOTH);
+                    shutdown(peers[p - 1].control.socket, SD_BOTH);
             }
             lastStatus = GetTickCount();
         }
-        if (!Wait(listener.value, false, GetTickCount(), 150, &cancel) || startRequested) continue;
-        Socket peer(accept(listener.value, NULL, NULL));
+        if (startRequested) continue;
+        Connection peer;
         KAdmission admission;
-        if (peer.value == INVALID_SOCKET ||
+        if (!AcceptPeer(listener.value, peer.value, false) ||
             !ReadAdmission(peer.value, false, player >= setup.maxPlayers, admission)) continue;
         if (admission.spectator) {
             if (spectators.size() >= spectatorLimit) SendPacket(peer.value, Welcome, KBytes(1, 4), 1500, &cancel);
             else if (SendPacket(peer.value, Watching, KBytes(), 1500, &cancel)) {
-                admission.socket = peer.Take();
+                admission.connection = peer.value;
                 spectators.push_back(admission);
+                peer.Take();
                 KAtomicSet(&waitingSpectators, static_cast<LONG>(spectators.size()));
+                UpdateConnectionInfo();
             }
             continue;
         }
@@ -612,11 +1327,15 @@ bool KNetwork::RunHost() {
         peers[player - 1] = peer.Take();
         KAtomicSet(&ping[player], millis);
         KAtomicSet(&waiting, ++player);
+        UpdateConnectionInfo();
         lastStatus = GetTickCount() - 300;
     }
-    directory.Reset();
+    directory.value.Close();
     if (cancel) return false;
-    if (setup.allowLateJoin) this->listener = listener.Take();
+    KEncryption mode;
+    if (!ResolveLobbyMode(KConnection(), mode)) return false;
+    setup.encryption = mode;
+    KAtomicSet(&encryptionReady, 1);
     setup.players = setup.allowLateJoin ? setup.maxPlayers : player;
 
     for (int p = 0; p < player - 1; ++p) setup.stateTransfer = setup.stateTransfer && allowsState[p];
@@ -639,17 +1358,25 @@ bool KNetwork::RunHost() {
     }
 
     for (int i = 0; i < player - 1; ++i) {
+        if (!SetPeerTransport(listener.value, peers[i], mode)) return false;
         KAdmission admission;
-        admission.socket = peers[i];
+        admission.connection = peers[i];
         admission.needsRom = needsRom[i];
         if (!SendWelcome(admission, i + 1, false, setup.save, setup.state)) return false;
     }
     for (size_t viewer = 0; viewer < spectators.size();) {
-        if (SendWelcome(spectators[viewer], KMaxPlayers, false, setup.save, setup.state)) ++viewer;
+        if (SetPeerTransport(listener.value, spectators[viewer].connection, mode) &&
+            SendWelcome(spectators[viewer], KMaxPlayers, false, setup.save, setup.state)) ++viewer;
         else {
-            closesocket(spectators[viewer].socket);
+            spectators[viewer].connection.Close();
             spectators.erase(spectators.begin() + viewer);
         }
+    }
+    UpdateConnectionInfo();
+    if (setup.allowLateJoin) this->listener = listener.Take();
+    else {
+        for (size_t pending = 0; pending < pendingSockets.size(); ++pending) closesocket(pendingSockets[pending]);
+        pendingSockets.clear();
     }
     return true;
 }
@@ -658,8 +1385,16 @@ bool KNetwork::RunClient() {
     std::vector<KRomEntry> library;
     KScanRoms(library, &cancel);
     if (cancel) return false;
-    Socket host(Dial(setup.address, setup.port, setupTimeout, &cancel));
-    if (host.value == INVALID_SOCKET) { error = "Could not connect to the game host."; return false; }
+    if (!Endpoint(setup.address, setup.port, hostEndpoint)) { error = "Could not resolve the game host."; return false; }
+    Connection host(DialGame(hostEndpoint));
+    if (!host.value.Open()) { error = "Could not connect to the game host."; return false; }
+    if (!ConnectLobby(host.value)) return false;
+    UpdateConnectionInfo(&host.value);
+    bool transportReady = !host.value.control.tls;
+    if (transportReady) {
+        setup.encryption = KEncryptNone;
+        KAtomicSet(&encryptionReady, 1);
+    }
     KBytes hello;
     Append(hello, version, 4);
     hello.push_back((setup.romTransfer ? AllowRom : 0) | (setup.stateTransfer ? AllowState : 0) |
@@ -700,7 +1435,18 @@ bool KNetwork::RunClient() {
             if (!welcome.empty()) return false;
             KAtomicSet(&waitingSlot, KMaxPlayers);
         }
-    } while (kind == Probe || kind == Waiting || kind == RomOffer || kind == Watching);
+        if (kind == Transport) {
+            if (transportReady || welcome.empty() || (setup.forceEncryption && welcome[0] != setup.encryption) ||
+                !ConnectGameTransport(host.value, welcome)) {
+                error = "Could not establish the agreed game encryption level.";
+                return false;
+            }
+            setup.encryption = static_cast<KEncryption>(welcome[0]);
+            transportReady = true;
+            KAtomicSet(&encryptionReady, 1);
+            UpdateConnectionInfo(&host.value);
+        }
+    } while (kind == Probe || kind == Waiting || kind == RomOffer || kind == Watching || kind == Transport);
     if ((kind != Welcome && kind != Joined) || welcome.empty()) return false;
     if (welcome[0]) {
         if (welcome[0] == 1) error = "No matching ROM. Open it or allow ROM transfer on both sides.";
@@ -712,7 +1458,7 @@ bool KNetwork::RunClient() {
         else error = "Use the same VirtuaNES-K version as the host.";
         return false;
     }
-    if (welcome.size() < 45 || welcome[2] < 1 || welcome[2] > KMaxPlayers || !welcome[1] ||
+    if (!transportReady || welcome.size() < 45 || welcome[2] < 1 || welcome[2] > KMaxPlayers || !welcome[1] ||
         (welcome[1] >= welcome[2] && (kind != Joined || welcome[1] != KMaxPlayers)) ||
         (setup.spectate && welcome[1] != KMaxPlayers)) return false;
     if (!offeredIdentity.empty() && memcmp(&welcome[4], &offeredIdentity[0], sizeof(setup.identity))) return false;
@@ -751,15 +1497,16 @@ bool KNetwork::RunClient() {
 unsigned __stdcall KNetwork::AdmissionThread(void* context) {
     KNetwork& net = *static_cast<KNetwork*>(context);
     while (!net.cancel) {
-        if (!Wait(net.listener, false, GetTickCount(), 150, &net.cancel)) continue;
-        Socket socket(accept(net.listener, NULL, NULL));
+        Connection socket;
         KAdmission admission;
-        if (socket.value == INVALID_SOCKET || !net.ReadAdmission(socket.value, true, false, admission)) continue;
+        if (!net.AcceptPeer(net.listener, socket.value, true) ||
+            !net.ReadAdmission(socket.value, true, false, admission) ||
+            !net.SetPeerTransport(net.listener, socket.value, net.setup.encryption)) continue;
         bool queued = false;
         EnterCriticalSection(&net.chatLock);
-        if (net.pendingAdmission.socket == INVALID_SOCKET) {
+        if (!net.pendingAdmission.connection.Open()) {
             net.pendingAdmission = admission;
-            net.pendingAdmission.socket = socket.Take();
+            net.pendingAdmission.connection = socket.Take();
             queued = true;
         }
         LeaveCriticalSection(&net.chatLock);
@@ -771,15 +1518,15 @@ unsigned __stdcall KNetwork::AdmissionThread(void* context) {
 void KNetwork::AdmitRunningPeer(NES* nes, const KBytes& state) {
     KAdmission admission;
     EnterCriticalSection(&chatLock);
-    if (pendingAdmission.socket != INVALID_SOCKET) {
+    if (pendingAdmission.connection.Open()) {
         admission = pendingAdmission;
-        pendingAdmission.socket = INVALID_SOCKET;
+        pendingAdmission.connection = KConnection();
     }
     LeaveCriticalSection(&chatLock);
-    if (admission.socket == INVALID_SOCKET) return;
-    Socket socket(admission.socket);
+    if (!admission.connection.Open()) return;
+    Connection socket(admission.connection);
     int slot = 1;
-    while (slot < setup.players && peers[slot - 1] != INVALID_SOCKET) ++slot;
+    while (slot < setup.players && peers[slot - 1].Open()) ++slot;
     if (slot == setup.players && setup.allowSpectators) admission.spectator = true;
     if (admission.spectator) slot = KMaxPlayers;
     if ((admission.spectator && spectators.size() == spectatorLimit) ||
@@ -802,6 +1549,7 @@ void KNetwork::AdmitRunningPeer(NES* nes, const KBytes& state) {
         firstInput[slot] = sequence + setup.delay[slot];
         peers[slot - 1] = socket.Take();
     }
+    UpdateConnectionInfo();
 }
 
 std::string KNetwork::TakeOutgoing() {
@@ -844,10 +1592,39 @@ void KNetwork::AddChat(KFrame& frame, int player, const std::string& message) {
 
 bool KNetwork::DropPlayer(int slot) {
     if (!setup.allowLateJoin || cancel) return false;
-    closesocket(peers[slot - 1]);
-    peers[slot - 1] = INVALID_SOCKET;
+    peers[slot - 1].Close();
     inputReaders[slot - 1].Reset();
     names[slot].erase();
+    UpdateConnectionInfo();
+    return true;
+}
+
+int FlushViewerChannel(const KChannel& channel, KBytes& bytes, size_t& offset) {
+    if (offset == bytes.size()) return 1;
+    const size_t remaining = bytes.size() - offset;
+    const int amount = static_cast<int>(remaining > 16384 ? 16384 : remaining);
+    bool waitWrite;
+    const int sent = ChannelIO(channel, &bytes[offset], amount, true, waitWrite);
+    if (sent <= 0) return sent;
+    offset += sent;
+    return offset == bytes.size() ? 1 : 0;
+}
+
+bool QueueViewerFrame(KAdmission& viewer, const KBytes& packet) {
+    if (viewer.output.size() >= 120 || viewer.queuedBytes >= stateLimit * 2) return false;
+    viewer.output.push_back(KWirePacket());
+    KWirePacket& wire = viewer.output.back();
+    EncodePacket(viewer.connection, Frame, packet, wire);
+    viewer.queuedBytes += wire.gameplay.size() + wire.control.size();
+    for (int i = 0; i < 8 && !viewer.output.empty(); ++i) {
+        KWirePacket& first = viewer.output.front();
+        int status = FlushViewerChannel(viewer.connection.gameplay, first.gameplay, viewer.offset);
+        if (status > 0) status = FlushViewerChannel(viewer.connection.control, first.control, viewer.controlOffset);
+        if (status <= 0) return status == 0;
+        viewer.queuedBytes -= first.gameplay.size() + first.control.size();
+        viewer.output.pop_front();
+        viewer.offset = viewer.controlOffset = 0;
+    }
     return true;
 }
 
@@ -866,31 +1643,18 @@ bool KNetwork::SendFrame(KFrame& frame, const KBytes& state) {
         Append(packet, frame.chat[chat].data(), frame.chat[chat].size());
     }
     for (int p = 0; p < setup.players - 1; ++p) {
-        if (peers[p] == INVALID_SOCKET) continue;
+        if (!peers[p].Open()) continue;
         if (!SendPacket(peers[p], Frame, packet, state.empty() ? frameTimeout : fileTimeout, &cancel) &&
             !DropPlayer(p + 1)) return false;
     }
     for (size_t index = 0; index < spectators.size();) {
-        KAdmission& viewer = spectators[index];
-        if (viewer.offset) {
-            viewer.output.erase(viewer.output.begin(), viewer.output.begin() + viewer.offset);
-            viewer.offset = 0;
-        }
         // A slow viewer is dropped instead of holding up controller frames.
-        if (viewer.output.size() < stateLimit * 2) {
-            viewer.output.push_back(Frame);
-            Put32(viewer.output, static_cast<DWORD>(packet.size()));
-            Append(viewer.output, &packet[0], packet.size());
-            int sent = send(viewer.socket, reinterpret_cast<const char*>(&viewer.output[0]),
-                            static_cast<int>(viewer.output.size()), 0);
-            if (sent > 0 || (sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK)) {
-                if (sent > 0) viewer.offset = sent;
-                ++index;
-                continue;
-            }
+        if (QueueViewerFrame(spectators[index], packet)) ++index;
+        else {
+            spectators[index].connection.Close();
+            spectators.erase(spectators.begin() + index);
+            UpdateConnectionInfo();
         }
-        closesocket(viewer.socket);
-        spectators.erase(spectators.begin() + index);
     }
     return true;
 }
@@ -911,7 +1675,7 @@ bool KNetwork::Exchange(BYTE input, KFrame& frame, const KBytes& state, NES* nes
     frame.pads = sequence >= setup.delay[0] ? localInputs[sequence % sizeof(localInputs)] : 0;
     AddChat(frame, 0, message);
     for (int slot = 1; slot < setup.players; ++slot) {
-        if (peers[slot - 1] == INVALID_SOCKET || sequence < firstInput[slot]) continue;
+        if (!peers[slot - 1].Open() || sequence < firstInput[slot]) continue;
         if (!ReceivePacket(peers[slot - 1], Input, packet, 5 + chatLimit, frameTimeout, &cancel) ||
             packet.size() < 5 || Get32(&packet[0]) != sequence) {
             if (!DropPlayer(slot)) return false;
@@ -965,7 +1729,7 @@ int KNetwork::PollFrame(KFrame& frame, const KBytes& state, NES* nes) {
     bool waitingForInput = false;
     for (int slot = 1; slot < setup.players; ++slot) {
         KPacketReader& reader = inputReaders[slot - 1];
-        if (inputReady[slot - 1] || peers[slot - 1] == INVALID_SOCKET ||
+        if (inputReady[slot - 1] || !peers[slot - 1].Open() ||
             static_cast<LONG>(sequence - firstInput[slot]) < 0) continue;
         const int ready = reader.Poll(peers[slot - 1], Input, 5 + chatLimit);
         if (ready > 0 && reader.body.size() >= 5 && Get32(&reader.body[0]) == sequence)
@@ -1025,14 +1789,24 @@ bool KNetwork::TakeWindowChat(std::vector<std::string>& messages) {
     return reset;
 }
 
-bool KListGames(const char* directory, std::vector<std::string>& addresses,
-                std::vector<std::string>& labels) {
-    Socket socket(Dial(directory, 7846, 1500, NULL));
-    std::string line = DirectoryRequest(socket.value, "LIST3\n");
-    const bool roster = line != "ERR";
-    if (!roster) {
-        socket.Reset(Dial(directory, 7846, 1500, NULL));
-        line = DirectoryRequest(socket.value, "LIST2\n");
+bool KListGames(const char* directory, bool secure, std::vector<std::string>& addresses,
+                std::vector<std::string>& labels, std::vector<std::string>& fingerprints,
+                std::vector<BYTE>& transports) {
+    Connection socket;
+    if (!ConnectDirectory(socket, directory, secure, NULL)) return false;
+    std::string line = DirectoryRequest(socket.value.control, secure ? "LIST7\n" : "LISTUDP\n");
+    const bool hasTransport = line != "ERR";
+    if (line == "ERR") {
+        socket.value.Close();
+        if (!ConnectDirectory(socket, directory, secure, NULL)) return false;
+        line = DirectoryRequest(socket.value.control, secure ? "LIST6\n" : "LIST3\n");
+    }
+    const bool roster = secure || line != "ERR";
+    const bool hasFingerprints = secure && line != "ERR";
+    if (line == "ERR") {
+        socket.value.Close();
+        if (!ConnectDirectory(socket, directory, secure, NULL)) return false;
+        line = DirectoryRequest(socket.value.control, secure ? "LIST4\n" : "LIST2\n");
     }
     DWORD started = GetTickCount();
     do {
@@ -1046,7 +1820,30 @@ bool KListGames(const char* directory, std::vector<std::string>& addresses,
             start = end + 1;
         } while (end != std::string::npos);
         const size_t capacity = roster ? 3 : 2;
-        if (fields.size() != capacity + 3 || fields[0] != "GAME" || fields[1].empty()) return false;
+        if (fields.size() != capacity + (hasFingerprints ? 6 : secure ? 4 : 3) + (hasTransport ? 1 : 0) ||
+            fields[0] != "GAME" || fields[1].empty()) return false;
+        const bool udp = hasTransport && fields.back() == "udp";
+        if (hasTransport && !udp && fields.back() != "tcp") return false;
+        KEncryption mode = KEncryptNone;
+        bool forced = false;
+        std::string fingerprint;
+        if (secure) {
+            const std::string& encodedMode = fields[capacity + 3];
+            if (encodedMode.size() != 1 || encodedMode[0] < '0' || encodedMode[0] > '0' + KEncryptAll) return false;
+            mode = static_cast<KEncryption>(encodedMode[0] - '0');
+            if (hasFingerprints) {
+                const std::string& flag = fields[capacity + 4];
+                if (flag != "0" && flag != "1") return false;
+                forced = flag == "1";
+                const std::string& hash = fields[capacity + 5];
+                if (hash != "-") {
+                    std::string digest;
+                    if (hash.size() != 64 || !Unhex(hash, 0, 64, digest)) return false;
+                    fingerprint = Hex(digest);
+                }
+            }
+            if (fingerprint.empty() && KUsesTls(mode)) continue; // Older secure listings used a different handshake.
+        }
         const std::string& maxPlayers = fields[capacity];
         const std::string currentPlayers = roster ? fields[2] : "?";
         if (maxPlayers.size() != 1 || maxPlayers[0] < '2' || maxPlayers[0] > '4' ||
@@ -1056,10 +1853,16 @@ bool KListGames(const char* directory, std::vector<std::string>& addresses,
         std::string title, host;
         if (!Unhex(encodedTitle, 0, encodedTitle.size(), title) || !Unhex(encodedHost, 0, encodedHost.size(), host)) return false;
         addresses.push_back(fields[1]);
+        fingerprints.push_back(fingerprint);
+        transports.push_back(udp ? 1 : 0);
         host = Clean(ConvertText(host, CP_UTF8, CP_ACP), 32);
-        labels.push_back(currentPlayers + "/" + maxPlayers + " players  " + (host.empty() ? "" : host + " - ") +
-                         Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + "  " + fields[1]);
-    } while (ReadLine(socket.value, line, started));
+        const char* level = mode == KEncryptAll ? "All" : mode == KEncryptData ? "Data" : "None";
+        std::string label = currentPlayers + "/" + maxPlayers + " players  " + (host.empty() ? "" : host + " - ") +
+                            Clean(ConvertText(title, CP_UTF8, CP_ACP), 160) + "  " + fields[1];
+        if (!fingerprint.empty()) label += std::string(forced ? " [Requires " : " [Prefers ") + level + "]";
+        if (udp) label += " [UDP]";
+        labels.push_back(label);
+    } while (ReadLine(socket.value.control, line, started));
     return false;
 }
 
@@ -1079,16 +1882,28 @@ void KNetwork::Close() {
     }
     if (listener != INVALID_SOCKET) closesocket(listener);
     listener = INVALID_SOCKET;
-    if (pendingAdmission.socket != INVALID_SOCKET) closesocket(pendingAdmission.socket);
-    pendingAdmission.socket = INVALID_SOCKET;
-    for (size_t j = 0; j < spectators.size(); ++j) closesocket(spectators[j].socket);
+    for (size_t i = 0; i < pendingSockets.size(); ++i) closesocket(pendingSockets[i]);
+    pendingSockets.clear();
+    pendingAdmission.connection.Close();
+    for (size_t j = 0; j < spectators.size(); ++j) spectators[j].connection.Close();
     spectators.clear();
     KAtomicSet(&waitingSpectators, 0);
     if (previous == 2 && api.end) api.end();
-    for (int i = 0; i < 3; ++i) {
-        if (peers[i] != INVALID_SOCKET) closesocket(peers[i]);
-        peers[i] = INVALID_SOCKET;
+    for (int peerIndex = 0; peerIndex < 3; ++peerIndex) peers[peerIndex].Close();
+    delete udpHost;
+    udpHost = NULL;
+    for (size_t bridge = 0; bridge < udpGuests.size(); ++bridge) delete udpGuests[bridge];
+    udpGuests.clear();
+    if (!hostPrivateKey.empty()) {
+        volatile BYTE* key = &hostPrivateKey[0];
+        for (size_t k = 0; k < hostPrivateKey.size(); ++k) key[k] = 0;
+        hostPrivateKey.clear();
     }
+    hostCertificate.clear();
+    hostFingerprint.erase();
+    pendingFingerprint.erase();
+    KAtomicSet(&trustDecision, 0);
+    KAtomicSet(&encryptionReady, 0);
     sequence = 0;
     submitted = inputStart = 0;
     frameStarted = false;
@@ -1101,6 +1916,7 @@ void KNetwork::Close() {
     outgoing.clear();
     incoming.clear();
     windowChat.clear();
+    connectionInfo.erase();
     windowChatReset = false;
     LeaveCriticalSection(&chatLock);
     KAtomicSet(&cancel, 0);

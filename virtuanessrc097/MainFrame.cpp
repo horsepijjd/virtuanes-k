@@ -128,6 +128,7 @@ WND_ON_COMMAND( ID_NETPLAY_DISCONNECT, OnNetPlayDisconnect )
 WND_ON_COMMAND( ID_NETPLAY_CHAT, OnNetPlayChat )
 WND_ON_COMMAND(ID_K_MOVIES, OnKMovieCfg)
 WND_ON_COMMAND(ID_K_CHAT_WINDOW, OnKChatWindow)
+WND_ON_COMMAND(ID_K_NET_SECURITY, OnKNetSecurity)
 WND_ON_COMMAND(ID_K_BRIDGE, OnKBridgeConfig)
 WND_ON_COMMAND(ID_K_KAILLERA, OnKaillera)
 
@@ -1098,6 +1099,12 @@ WNDMSG	CMainFrame::OnCommandLine( WNDMSGPARAM )
 	static const char scheme[] = "virtuanes://";
 	if (argument && !_strnicmp(argument, scheme, sizeof(scheme) - 1)) {
 		std::string endpoint = argument + sizeof(scheme) - 1;
+		int linkTransport = 0;
+		const size_t query = endpoint.find('?');
+		if (query != std::string::npos && endpoint.compare(query, std::string::npos, "?transport=udp") == 0) {
+			linkTransport = 1;
+			endpoint.erase(query);
+		}
 		if (!endpoint.empty() && endpoint[endpoint.size() - 1] == '/') endpoint.erase(endpoint.size() - 1);
 		const size_t colon = endpoint.find(':');
 		if (colon == std::string::npos || colon == 0 || colon > 253 || endpoint.size() - colon > 6 ||
@@ -1111,7 +1118,7 @@ WNDMSG	CMainFrame::OnCommandLine( WNDMSGPARAM )
 			MessageBox(m_hWnd, "Use a VirtuaNES port between 1024 and 65535.", "VirtuaNES-K", MB_OK);
 			return TRUE;
 		}
-		OpenNetPlay(endpoint.c_str());
+		OpenNetPlay(endpoint.c_str(), linkTransport);
 		return TRUE;
 	}
 	OnEmulationStart( (LPSTR)lParam, FALSE );
@@ -1591,7 +1598,7 @@ WNDCMD CMainFrame::OnNetPlayConnect(WNDCMDPARAM)
 	OpenNetPlay(NULL);
 }
 
-void CMainFrame::OpenNetPlay(const char* joinAddress)
+void CMainFrame::OpenNetPlay(const char* joinAddress, int linkTransport)
 {
 	if (NetPlay.IsConnect() || KNet.KailleraOpen() || !NetPlay.IsNetPlay() ||
 	    (Nes && (Nes->IsMoviePlay() || (Nes->IsMovieRec() && !Nes->IsAutoMovie())))) return;
@@ -1601,7 +1608,7 @@ void CMainFrame::OpenNetPlay(const char* joinAddress)
 	}
 	Emu.Pause();
 	if (!m_bMenu) OnFullScreenGDI(TRUE);
-	INT_PTR selection = KNetDialog(m_hWnd, Nes, joinAddress);
+	INT_PTR selection = KNetDialog(m_hWnd, Nes, joinAddress, linkTransport);
 	if (selection == KDialogLegacy) {
 		Emu.Resume();
 		OnNetPlayConnectLegacy(m_hWnd, ID_NETPLAY_CONNECT);
@@ -1745,6 +1752,11 @@ void CMainFrame::ShowKChatWindow(bool focus)
 		SetForegroundWindow(m_ChatDlg.m_hWnd);
 		if (CanComposeChat()) SetFocus(GetDlgItem(m_ChatDlg.m_hWnd, IDC_NCT_EDIT));
 	}
+}
+
+WNDCMD CMainFrame::OnKNetSecurity(WNDCMDPARAM)
+{
+	if (KNet.Connected() && !KNet.IsKaillera()) KNetSecurityDialog(m_hWnd);
 }
 
 WNDCMD CMainFrame::OnKChatWindow(WNDCMDPARAM)
@@ -3152,6 +3164,9 @@ void	CMainFrame::OnUpdateMenu( HMENU hMenu, UINT uID )
 			::EnableMenuItem( hMenu, uID, MF_BYCOMMAND|(bEmu?MF_ENABLED:MF_GRAYED) );
 			break;
 
+		case ID_K_NET_SECURITY:
+			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | ((KNet.Connected() && !KNet.IsKaillera()) ? MF_ENABLED : MF_GRAYED));
+			break;
 		case ID_K_CHAT_WINDOW:
 			::EnableMenuItem(hMenu, uID, MF_BYCOMMAND | (CanOpenKChatWindow() ? MF_ENABLED : MF_GRAYED));
 			break;
