@@ -1,4 +1,4 @@
-# VirtuaNES-K 0.97.1
+# VirtuaNES-K 0.97.1a
 
 VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera, automatic movies, and chat. Windows builds target Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Each Windows ZIP includes `English.vlp` and the matching `kailleraclient.dll` beside the executable. Use a separate directory for each player when running multiple copies on one PC.
 
@@ -48,7 +48,11 @@ In **Advanced…**, set each cipher suite and key exchange group to **Allow**, *
 
 The **Encryption** window shows each peer's transport, negotiated version, cipher, and key exchange group when available. During a direct netplay game, reopen it through **File → Netplay Encryption…**.
 
-With the default settings, VirtuaNES-K ranks the hybrid P-256 and ML-KEM-768 group first for netplay. To require hybrid key exchange, disallow the three classical groups. [wolfSSL hybrid key exchange](https://www.wolfssl.com/documentation/manuals/wolfssl/appendix09.html)
+With the default settings, VirtuaNES-K ranks the hybrid P-256 and ML-KEM-768 group first for netplay. To require hybrid key exchange, disallow the three classical groups. The Advanced Encryption dialog highlights hybrid ML-KEM groups in green and uses the same color for AES-GCM ciphers when AES-NI is available. [wolfSSL hybrid key exchange](https://www.wolfssl.com/documentation/manuals/wolfssl/appendix09.html)
+
+In a wolfSSL build, netplay uses Windows certificate roots and random providers when available. It automatically uses its managed CA bundle if it cannot load the Windows roots, and falls back to RDRAND or wolfSSL's health-tested timing entropy if Windows randomness is unavailable. In **Advanced Encryption**, use **Use CACERT.PEM** and **Use fallback entropy** to select these sources manually. The managed store reads `CACERT.PEM` next to `VirtuaNES.ini` and uses a built-in Mozilla snapshot on first use. Choose a monthly, weekly, or manual update interval, or select **Update now** to check immediately. [Mozilla CA bundle through curl](https://curl.se/docs/caextract.html) · [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/)
+
+Matterbridge HTTPS requests use the managed bundle and TLS 1.3 when **Use CACERT.PEM** is selected or when WinINet or the Windows roots are unavailable.
 
 In **Data**, the guest opens two connections to the same host port using the selected protocol. The host pairs them during setup. Controller traffic uses the plaintext connection from a separate guest source port.
 
@@ -83,18 +87,18 @@ Run from the repository root.
 ```powershell
 .\build.ps1 -Toolchain vc6
 .\build.ps1 -Toolchain x86
-.\build.ps1 -Toolchain x64 -Zlib path\to\zlibstatic.lib
+.\build.ps1 -Toolchain x64
 .\test-windows.ps1 -HostBuild vc6 -GuestBuild x64 -DirectoryExecutable ..\ZBattle-II\target\release\zbattle-ii.exe
 ```
 
-For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. For x64, `-Zlib` accepts a static x64 zlib library if the build script cannot locate one in the Visual Studio installation. Use `-EnglishPlugin` or `-KailleraClient` to build with a replacement plug-in or architecture-matched client. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
+For VC6, `-VC6` selects `VCVARS32.BAT` and `-DirectXInclude` selects the SDK directory with the DirectDraw 7 and DirectInput headers. Modern builds use `-VS2019` to locate `vcvarsall.bat`. `-Zlib` replaces the zlib the script builds with a static library for the same architecture, which must come from zlib 1.4 because the headers come from the submodule. Use `-EnglishPlugin` or `-KailleraClient` to build with a replacement plug-in or architecture-matched client. The x64 renderer supports the baseline display and scanline modes. The old x86 assembly scaling filters fall back to nearest-neighbor scaling on x64.
 
-To build with TLS locally, initialize the pinned wolfSSL submodule and use CMake with a modern MSVC toolchain.
+To build with TLS locally, initialize the pinned wolfSSL and curl submodules and use CMake and Python 3 with a modern MSVC toolchain. Install LLVM Clang for x86 builds or point the build script to it with `-Clang`. wolfSSL uses AES-NI when supported and falls back to software. Add `-CryptoTest` to check AES-GCM with automatic CPU detection and with CPU features masked off.
 
 ```powershell
-git submodule update --init third_party/wolfssl
+git submodule update --init third_party/wolfssl third_party/zlib third_party/curl
 .\build.ps1 -Toolchain x86 -WolfSSL
-.\build.ps1 -Toolchain x64 -WolfSSL -Zlib path\to\zlibstatic.lib
+.\build.ps1 -Toolchain x64 -WolfSSL
 ```
 
 The **Update wolfSSL** GitHub Actions workflow checks the latest stable release daily, builds it for x86 and x64, and advances the submodule pin after both builds pass. wolfSSL 5.9.4 uses GPLv3-or-later. VirtuaNES's original source notice specifies GPLv2, so the linked build is opt-in for local use pending a compatible redistribution license. [wolfSSL licensing](https://github.com/wolfSSL/wolfssl/blob/v5.9.4-stable/LICENSING) · [GNU license compatibility](https://www.gnu.org/licenses/gpl-faq.html#v2v3Compatibility)

@@ -1,5 +1,4 @@
 #include "KNet.h"
-#include <wincrypt.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -12,6 +11,8 @@
 #include "NES/Nes.h"
 #include "NES/ROM.h"
 #include "NES/MMU.h"
+
+extern "C" void KSha256(const unsigned char* bytes, unsigned long length, unsigned char digest[32]);
 
 namespace {
 const DWORD romSizeLimit = 8 * 1024 * 1024;
@@ -33,19 +34,6 @@ public:
 private:
     char path[MAX_PATH];
 };
-
-bool Hash(const BYTE* bytes, DWORD size, BYTE digest[32]) {
-    HCRYPTPROV provider = 0;
-    HCRYPTHASH hash = 0;
-    DWORD length = 32;
-    // PROV_RSA_AES and CALG_SHA_256 predate the Windows headers bundled with VC6.
-    bool ok = CryptAcquireContext(&provider, NULL, NULL, 24, CRYPT_VERIFYCONTEXT) &&
-              CryptCreateHash(provider, 0x800c, 0, 0, &hash) &&
-              CryptHashData(hash, bytes, size, 0) && CryptGetHashParam(hash, HP_HASHVAL, digest, &length, 0) && length == 32;
-    if (hash) CryptDestroyHash(hash);
-    if (provider) CryptReleaseContext(provider, 0);
-    return ok;
-}
 
 bool Image(KBytes& image, size_t& offset, size_t& size) {
     NESHEADER header;
@@ -102,10 +90,9 @@ std::string FindName(const BYTE hash[32]) {
 
 std::string GameName(const char* path, const BYTE* rom, DWORD size) {
     BYTE hash[32];
-    if (Hash(rom, size, hash)) {
-        std::string title = FindName(hash);
-        if (!title.empty()) return title;
-    }
+    KSha256(rom, size, hash);
+    std::string title = FindName(hash);
+    if (!title.empty()) return title;
     char suffix[16];
     sprintf(suffix, " [%08lX]", CRC::CrcRev(size, const_cast<BYTE*>(rom)));
     return CPathlib::SplitFnameExt(path) + suffix;
@@ -258,7 +245,7 @@ bool KReadRomImage(const char* path, KSetup& setup) {
     size_t offset, size;
     if (!OriginalImage(path, setup.rom, offset, size)) return false;
     setup.rom.resize(offset + size);
-    if (!Hash(&setup.rom[0], static_cast<DWORD>(setup.rom.size()), setup.identity)) return false;
+    KSha256(&setup.rom[0], static_cast<DWORD>(setup.rom.size()), setup.identity);
     setup.title = GameName(path, &setup.rom[offset], static_cast<DWORD>(size));
     return true;
 }
@@ -277,8 +264,9 @@ bool KReadRom(NES* nes, KSetup& setup) {
 bool KCheckRom(KBytes& data, const BYTE expected[32]) {
     size_t offset, size;
     BYTE hash[32];
-    return Image(data, offset, size) && data.size() == offset + size &&
-           Hash(&data[0], static_cast<DWORD>(data.size()), hash) && !memcmp(hash, expected, 32);
+    if (!Image(data, offset, size) || data.size() != offset + size) return false;
+    KSha256(&data[0], static_cast<DWORD>(data.size()), hash);
+    return !memcmp(hash, expected, 32);
 }
 
 std::string KKailleraTitle(const char* path) {
@@ -338,8 +326,8 @@ void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
             CachedRom entry;
             KBytes image;
             size_t offset, size;
-            if (!OriginalImage(path.c_str(), image, offset, size) ||
-                !Hash(&image[0], static_cast<DWORD>(offset + size), entry.game.identity)) continue;
+            if (!OriginalImage(path.c_str(), image, offset, size)) continue;
+            KSha256(&image[0], static_cast<DWORD>(offset + size), entry.game.identity);
             entry.stamp = stamp;
             entry.game.path = path;
             entry.game.title = KailleraName(path.c_str(), &image[offset], static_cast<DWORD>(size));

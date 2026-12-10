@@ -220,6 +220,8 @@ private:
 };
 
 extern KNetwork KNet;
+bool KNetAesAccelerated();
+const char* KNetUpdateRoots();
 extern volatile LONG KTyping;
 
 bool KReadRom(NES* nes, KSetup& setup);

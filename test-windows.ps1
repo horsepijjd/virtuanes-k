@@ -1,6 +1,7 @@
 param(
     [ValidateSet('vc6', 'x86', 'x64')][string]$HostBuild = 'vc6',
     [ValidateSet('vc6', 'x86', 'x64')][string]$GuestBuild = 'x64',
+    [string]$BuildDirectory,
     [string]$Evidence = "$PSScriptRoot/build/test-evidence",
     [AllowEmptyCollection()][ValidateSet(2, 3, 4)][int[]]$PlayerCounts = @(2, 3, 4),
     [string]$KailleraFixture,
@@ -377,7 +378,9 @@ function New-Fixture($Folder) {
 
 function Start-Player($Folder, $Build, $Rom, $DirectoryPort, $Port, $Offline = 0, $Fixture = '', $ShowChat = 1, $ChatWindow = 0, $LiveChat = 1, $FourPlayer = 1) {
     New-Item -ItemType Directory -Force -Path $Folder | Out-Null
-    $buildFolder = if ($SecureBuild) { "$PSScriptRoot/build/secure/$Build" } else { "$PSScriptRoot/build/$Build" }
+    $buildFolder = if ($BuildDirectory) { Join-Path $BuildDirectory $Build }
+        elseif ($SecureBuild) { "$PSScriptRoot/build/secure/$Build" }
+        else { "$PSScriptRoot/build/$Build" }
     foreach ($file in 'VirtuaNES-K.exe','English.vlp') {
         Copy-Item -LiteralPath "$buildFolder/$file" -Destination $Folder
     }
@@ -487,7 +490,7 @@ function Test-ZippedRom {
     Compress-Archive -LiteralPath $rom -DestinationPath $zip
     $player = Start-Player $case $GuestBuild $zip $directoryPort (Free-Port)
     try {
-        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1a - NetplayFixture'
         if ([VirtuaTest]::OtherWindow($player.Id, $window) -ne [IntPtr]::Zero) { throw 'ZIP load opened a confirmation dialog' }
         [VirtuaTest]::Capture(@($window), "$case/01-zipped-rom.png")
         Write-Output "PASS $GuestBuild ZIP with nonzero reserved header bytes loaded directly"
@@ -511,7 +514,7 @@ function Test-CartridgeGraphics($Build) {
 
     $player = Start-Player $case $Build $rom 0 (Free-Port)
     try {
-        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1a - NetplayFixture'
         Start-Sleep -Milliseconds 800
         [VirtuaTest]::Command($window, 0x900c)
         $snapshot = Wait-For 'a cartridge graphics snapshot' { Find-File $case '*.bmp' }
@@ -533,7 +536,7 @@ function Test-OfflineMovie {
     $rom = New-Fixture $case
     $player = Start-Player $case $GuestBuild $rom $directoryPort (Free-Port) 1
     try {
-        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1a - NetplayFixture'
         $movie = Wait-For 'offline automatic movie' { Find-File $case '*.vmv' }
         if ([VirtuaTest]::MenuText($window, 0x8ef1) -notmatch '^Kaillera\(&K\).*\tCtrl\+K$') { throw 'Kaillera menu mnemonic or shortcut is missing' }
         if ([VirtuaTest]::MenuText($window, 0x8ef0) -notmatch '^Automatic Movies and Chat\(&A\).*\tCtrl\+M$') { throw 'Automatic Movies and Chat menu mnemonic or shortcut is missing' }
@@ -631,7 +634,7 @@ function Test-AviChat($Case, $Rom, $Movie) {
         $player = Start-Player $folder $GuestBuild $Rom $directoryPort (Free-Port) 0 '' $enabled
         $child = $null
         try {
-            $window = Find-Window $player 'VirtuaNES-K 0.97.1 - '
+            $window = Find-Window $player 'VirtuaNES-K 0.97.1a - '
             if (![VirtuaTest]::MenuEnabled($window, 0x80e8)) { throw 'AVI conversion is grayed out during gameplay' }
             [VirtuaTest]::Command($window, 0x80e8)
             $child = Wait-For 'the standalone converter process' {
@@ -683,7 +686,7 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
     if (!$Browser) { Set-Content -LiteralPath "$case/kaillera-fixture-players.txt" -Value $SessionPlayers -Encoding Ascii }
     $player = Start-Player $case $GuestBuild $openedRom $directoryPort (Free-Port) 0 $Fixture 1 0 1 ([int]($SessionPlayers -lt 3))
     try {
-        $window = Find-Window $player $(if ($openedRom) { 'VirtuaNES-K 0.97.1 - NetplayFixture' } else { 'VirtuaNES-K' })
+        $window = Find-Window $player $(if ($openedRom) { 'VirtuaNES-K 0.97.1a - NetplayFixture' } else { 'VirtuaNES-K' })
         [VirtuaTest]::Place($window, 80, 80)
         Enter-Kaillera $player $window
         if ($Browser) {
@@ -696,7 +699,7 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
             Write-Output "PASS packaged $GuestBuild Kaillera browser opened"
             return
         }
-        $window = Find-Window $player 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $window = Find-Window $player 'VirtuaNES-K 0.97.1a - NetplayFixture'
         [void](Wait-For 'Kaillera automatic movie' { Find-File $case '*.vmv' })
         if ((Get-Content -Raw "$case/kaillera-fixture-title.txt") -notmatch '^NetplayFixture\.nes \[[\dA-F]{8}\]$') { throw 'Kaillera fallback name has the wrong format' }
         if ((Get-Content -Raw "$case/kaillera-fixture-app.txt") -ne 'VirtuaNES-K 0.97.1') { throw 'Kaillera app name contains an unexpected version or suffix' }
@@ -733,7 +736,7 @@ function Test-Kaillera($Fixture, [switch]$Browser, [int]$SessionPlayers = 2) {
         try {
             $window = Find-Window $player 'VirtuaNES-K'
             Enter-Kaillera $player $window
-            $window = Find-Window $player 'VirtuaNES-K 0.97.1 - Renamed'
+            $window = Find-Window $player 'VirtuaNES-K 0.97.1a - Renamed'
             [void](Wait-For 'known ROM movie' { Find-File $known '*.vmv' })
             if ((Get-Content -Raw "$known/kaillera-fixture-title.txt") -ne 'Mario Bros. (World)') { throw 'Compiled database did not recognize the renamed cartridge' }
             [VirtuaTest]::Capture(@($window), "$case/03-known-rom-title.png")
@@ -852,7 +855,7 @@ function Test-Rollback([bool]$Enabled) {
     $client = [Net.Sockets.TcpClient]::new()
     $instance = Start-Player "$case/host" $HostBuild $rom 0 $port
     try {
-        $main = Find-Window $instance 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $main = Find-Window $instance 'VirtuaNES-K 0.97.1a - NetplayFixture'
         Start-Sleep -Milliseconds 300
         [VirtuaTest]::Command($main, 0x80d0)
         $hosting = Find-Window $instance 'VirtuaNES-K Netplay'
@@ -941,7 +944,7 @@ function Test-Spectators {
     $instances = @()
     try {
         $instances += Start-Player "$case/host" $HostBuild $rom 0 $port 0 '' 1 1
-        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1 - NetplayFixture'
+        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1a - NetplayFixture'
         [VirtuaTest]::Command($hostMain, 0x80d0)
         $hosting = Find-Window $instances[0] 'VirtuaNES-K Netplay'
         [VirtuaTest]::ChooseCombo($hosting, 8104, 0)
@@ -959,7 +962,7 @@ function Test-Spectators {
             [IO.File]::WriteAllBytes("$peerDir/NetplayFixture.sav", (New-Object byte[] 8192))
             $peer = Start-Player $peerDir $GuestBuild $localRom 0 $port 0 '' 1 1
             $instances += $peer
-            $main = Find-Window $peer 'VirtuaNES-K 0.97.1 - NetplayFixture'
+            $main = Find-Window $peer 'VirtuaNES-K 0.97.1a - NetplayFixture'
             [VirtuaTest]::Command($main, 0x80d0)
             $join = Find-Window $peer 'VirtuaNES-K Netplay'
             [void][VirtuaTest]::CheckRadioButton($join, 8100, 8102, 8102)
@@ -1022,9 +1025,10 @@ function Test-DeferredHost {
     $rom = New-Fixture $case
     $port = Free-Port -Udp:$UdpNetplay
     $instances = @()
+    $chatWindow = [int]$SecureBuild.IsPresent
     try {
-        $instances += Start-Player "$case/host" $HostBuild '' 0 $port
-        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1'
+        $instances += Start-Player "$case/host" $HostBuild '' 0 $port 0 '' 1 $chatWindow
+        $hostMain = Find-Window $instances[0] 'VirtuaNES-K 0.97.1a'
         [VirtuaTest]::Command($hostMain, 0x80d0)
         $hosting = Find-Window $instances[0] 'VirtuaNES-K Netplay'
         [void][VirtuaTest]::CheckRadioButton($hosting, 8100, 8102, 8100)
@@ -1053,11 +1057,11 @@ function Test-DeferredHost {
             $status = [VirtuaTest]::Read($hosting, 8115)
             throw "$_. Netplay status was '$status'."
         }
-        if ([VirtuaTest]::Find($instances[0].Id, 'VirtuaNES-K 0.97.1 - NetplayFixture') -ne [IntPtr]::Zero) {
+        if ([VirtuaTest]::Find($instances[0].Id, 'VirtuaNES-K 0.97.1a - NetplayFixture') -ne [IntPtr]::Zero) {
             throw 'The host started its ROM before starting the netplay game.'
         }
         $link = "virtuanes://127.0.0.1:$port" + $(if ($UdpNetplay) { '?transport=udp' } else { '' })
-        $instances += Start-Player "$case/guest" $GuestBuild $link 0 $port
+        $instances += Start-Player "$case/guest" $GuestBuild $link 0 $port 0 '' 1 $chatWindow
         $joining = Find-Window $instances[1] 'VirtuaNES-K Netplay'
         if ([VirtuaTest]::Read($joining, 8106) -ne "127.0.0.1:$port") { throw 'The link did not prefill the host address.' }
         if ($SecureBuild) {
@@ -1072,9 +1076,9 @@ function Test-DeferredHost {
         [VirtuaTest]::Command($joining, 1)
         [void](Wait-For 'guest to join by URL' { [VirtuaTest]::Read($joining, 8115).Contains('Joined as P2') })
         [VirtuaTest]::Command($hosting, 1)
-        foreach ($instance in $instances) { [void](Find-Window $instance 'VirtuaNES-K 0.97.1 -') }
+        foreach ($instance in $instances) { [void](Find-Window $instance 'VirtuaNES-K 0.97.1a -') }
         if ($SecureBuild) {
-            $game = Find-Window $instances[1] 'VirtuaNES-K 0.97.1 -'
+            $game = Find-Window $instances[1] 'VirtuaNES-K 0.97.1a -'
             [VirtuaTest]::Command($game, 0x8ef4)
             $encryption = Find-Window $instances[1] 'Netplay Encryption'
             $version = if ($UdpNetplay) { 'DTLSv?1\.3' } else { 'TLSv?1\.3' }
@@ -1084,6 +1088,32 @@ function Test-DeferredHost {
             }
             [VirtuaTest]::Command($encryption, 2)
             Write-Output 'PASS advanced cipher and key exchange policies and live encryption info'
+            $hostChat = Find-Window $instances[0] 'Netplay chat'
+            $guestChat = Find-Window $instances[1] 'Netplay chat'
+            [VirtuaTest]::SetText($hostChat, 8101, 'Encrypted host message')
+            [VirtuaTest]::Command($hostChat, 8110)
+            [void](Wait-For 'encrypted host chat on the guest' {
+                [VirtuaTest]::Read($guestChat, 8100).Contains('Encrypted host message')
+            })
+            [VirtuaTest]::SetText($guestChat, 8101, 'Encrypted guest reply')
+            [VirtuaTest]::Command($guestChat, 8110)
+            [void](Wait-For 'encrypted guest chat on the host' {
+                [VirtuaTest]::Read($hostChat, 8100).Contains('Encrypted guest reply')
+            })
+            Start-Sleep -Milliseconds 1000
+            foreach ($instance in $instances) {
+                $window = Find-Window $instance 'VirtuaNES-K 0.97.1a -'
+                [VirtuaTest]::Command($window, 0x80d1)
+            }
+            foreach ($role in 'host','guest') {
+                $movie = Wait-For "the $role movie to record netplay frames" {
+                    $path = Find-File "$case/$role" '*.vmv'
+                    if ($path -and [BitConverter]::ToUInt32([IO.File]::ReadAllBytes($path), 56) -ge 30) { $path }
+                }
+                Assert-MovieChat $movie 'Encrypted host message'
+                Assert-MovieChat $movie 'Encrypted guest reply'
+            }
+            Write-Output 'PASS encrypted game frames and bidirectional chat in both netplay movies'
         }
         Write-Output 'PASS ROM selection without starting emulation, VirtuaNES URL join, and explicit game start'
     } finally {
@@ -1148,7 +1178,7 @@ try {
 
         try {
             $players += Start-Player $hostDir $HostBuild $rom $directoryPort $port 1 '' 1 0 1 ([int]($count -lt 3))
-            $windows += Find-Window $players[0] 'VirtuaNES-K 0.97.1 - NetplayFixture'
+            $windows += Find-Window $players[0] 'VirtuaNES-K 0.97.1a - NetplayFixture'
             [VirtuaTest]::Place($windows[0], 40, 40)
             [VirtuaTest]::Focus($windows[0])
             [void](Wait-For 'offline automatic movie' { Find-File $hostDir '*.vmv' })
@@ -1198,7 +1228,7 @@ try {
                     }
                 }
                 $players += Start-Player $playerDir $GuestBuild $loadedRom $directoryPort $port 0 '' 1 ([int]($i -eq 1)) ([int]($i -ne 1)) ([int]($count -lt 3))
-                $windows += Find-Window $players[$i] $(if ($loadedRom) {'VirtuaNES-K 0.97.1 - WrongGame'} else {'VirtuaNES-K'})
+                $windows += Find-Window $players[$i] $(if ($loadedRom) {'VirtuaNES-K 0.97.1a - WrongGame'} else {'VirtuaNES-K'})
                 [VirtuaTest]::Place($windows[$i], (40 + ($i % 2) * 430), (40 + [Math]::Floor($i / 2) * 325))
                 [VirtuaTest]::Command($windows[$i], 0x80d0)
                 $dialogs += Find-Window $players[$i] 'VirtuaNES-K Netplay'
@@ -1294,7 +1324,7 @@ try {
             for ($i = 1; $i -lt $count; $i++) {
                 [void](Wait-For "ROM and movie for guest $i" { (Find-File "$case/$($i + 1)" '*.nes') -and (Find-File "$case/$($i + 1)" '*.vmv') })
                 if ($localLookup) {
-                    $windows[$i] = Find-Window $players[$i] 'VirtuaNES-K 0.97.1 - MatchingLocal'
+                    $windows[$i] = Find-Window $players[$i] 'VirtuaNES-K 0.97.1a - MatchingLocal'
                     if (Test-Path -LiteralPath "$case/$($i + 1)/received") { throw 'A local match used ROM transfer' }
                 }
             }

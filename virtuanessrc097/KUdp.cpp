@@ -2,7 +2,7 @@
 
 #include <process.h>
 #include <string.h>
-#include <wincrypt.h>
+#include "KEntropy.h"
 
 namespace {
 const char magic[] = "VNU1";
@@ -45,11 +45,7 @@ SOCKET DialLoopback(const sockaddr_in& address) {
 }
 
 bool SessionId(BYTE (&id)[8]) {
-    HCRYPTPROV provider;
-    if (!CryptAcquireContext(&provider, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) return false;
-    const bool generated = CryptGenRandom(provider, sizeof(id), id) != FALSE;
-    CryptReleaseContext(provider, 0);
-    return generated;
+    return WinNetRandomSeed(id, sizeof(id)) == 0;
 }
 
 struct Segment {

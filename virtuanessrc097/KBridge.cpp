@@ -1,3 +1,6 @@
+#ifdef VNK_WOLFSSL
+#include <winsock2.h>
+#endif
 #include "KBridge.h"
 
 #include <windowsx.h>
@@ -8,9 +11,15 @@
 #include <deque>
 #include <vector>
 #include "App.h"
+#include "KEntropy.h"
 #include "VirtuaNESres.h"
 
-#pragma comment(lib, "wininet.lib")
+#ifdef VNK_WOLFSSL
+#include <curl/curl.h>
+#include <wolfssl/options.h>
+#include "KCa.h"
+#include "Config.h"
+#endif
 
 namespace {
 const char section[] = "Matterbridge";
@@ -43,14 +52,65 @@ private:
     CRITICAL_SECTION& section;
 };
 
+class InternetApi {
+public:
+#if _MSC_VER <= 1200
+    typedef DWORD Context;
+#else
+    typedef DWORD_PTR Context;
+#endif
+    typedef BOOL (WINAPI *CrackUrl)(LPCSTR, DWORD, DWORD, LPURL_COMPONENTSA);
+    typedef HINTERNET (WINAPI *Open)(LPCSTR, DWORD, LPCSTR, LPCSTR, DWORD);
+    typedef HINTERNET (WINAPI *Connect)(HINTERNET, LPCSTR, INTERNET_PORT, LPCSTR, LPCSTR, DWORD, DWORD, Context);
+    typedef HINTERNET (WINAPI *OpenRequest)(HINTERNET, LPCSTR, LPCSTR, LPCSTR, LPCSTR, LPCSTR*, DWORD, Context);
+    typedef BOOL (WINAPI *SendRequest)(HINTERNET, LPCSTR, DWORD, LPVOID, DWORD);
+    typedef BOOL (WINAPI *QueryInfo)(HINTERNET, DWORD, LPVOID, LPDWORD, LPDWORD);
+    typedef BOOL (WINAPI *SetOption)(HINTERNET, DWORD, LPVOID, DWORD);
+    typedef BOOL (WINAPI *Read)(HINTERNET, LPVOID, DWORD, LPDWORD);
+    typedef BOOL (WINAPI *Close)(HINTERNET);
+
+    InternetApi() : module(WinNetSystemLibrary("wininet.dll")),
+        crackUrl(reinterpret_cast<CrackUrl>(Resolve("InternetCrackUrlA"))),
+        open(reinterpret_cast<Open>(Resolve("InternetOpenA"))),
+        connect(reinterpret_cast<Connect>(Resolve("InternetConnectA"))),
+        openRequest(reinterpret_cast<OpenRequest>(Resolve("HttpOpenRequestA"))),
+        sendRequest(reinterpret_cast<SendRequest>(Resolve("HttpSendRequestA"))),
+        queryInfo(reinterpret_cast<QueryInfo>(Resolve("HttpQueryInfoA"))),
+        setOption(reinterpret_cast<SetOption>(Resolve("InternetSetOptionA"))),
+        read(reinterpret_cast<Read>(Resolve("InternetReadFile"))),
+        close(reinterpret_cast<Close>(Resolve("InternetCloseHandle"))) {}
+    ~InternetApi() { if (module) FreeLibrary(module); }
+    bool Ready() const { return crackUrl && open && connect && openRequest && sendRequest && queryInfo && setOption && read && close; }
+
+private:
+    FARPROC Resolve(const char* name) const {
+        return module ? GetProcAddress(module, name) : NULL;
+    }
+    InternetApi(const InternetApi&);
+    InternetApi& operator=(const InternetApi&);
+    HMODULE module;
+
+public:
+    CrackUrl crackUrl;
+    Open open;
+    Connect connect;
+    OpenRequest openRequest;
+    SendRequest sendRequest;
+    QueryInfo queryInfo;
+    SetOption setOption;
+    Read read;
+    Close close;
+};
+
 class InternetHandle {
 public:
-    explicit InternetHandle(HINTERNET value) : handle(value) {}
-    ~InternetHandle() { if (handle) InternetCloseHandle(handle); }
+    InternetHandle(const InternetApi& api, HINTERNET value) : handle(value), close(api.close) {}
+    ~InternetHandle() { if (handle) close(handle); }
     HINTERNET handle;
 private:
     InternetHandle(const InternetHandle&);
     InternetHandle& operator=(const InternetHandle&);
+    InternetApi::Close close;
 };
 
 CRITICAL_SECTION bridgeLock;
@@ -220,11 +280,30 @@ private:
     }
 };
 
-bool ParseEndpoint(const std::string& url, Endpoint& endpoint) {
+bool ParseEndpoint(const std::string& url, Endpoint& endpoint, const InternetApi& api) {
     if (url.find_first_of(" \r\n\t?#@\\") != std::string::npos) return false;
+    if (!api.Ready()) {
+#ifdef VNK_WOLFSSL
+        CURLU* parsed = curl_url();
+        if (!parsed) return false;
+        char* scheme = NULL;
+        char* path = NULL;
+        const bool valid = curl_url_set(parsed, CURLUPART_URL, url.c_str(), CURLU_PATH_AS_IS) == CURLUE_OK &&
+            curl_url_get(parsed, CURLUPART_SCHEME, &scheme, 0) == CURLUE_OK &&
+            (!strcmp(scheme, "http") || !strcmp(scheme, "https")) &&
+            curl_url_get(parsed, CURLUPART_PATH, &path, 0) == CURLUE_OK && !strcmp(path, "/");
+        endpoint.secure = valid && !strcmp(scheme, "https");
+        curl_free(path);
+        curl_free(scheme);
+        curl_url_cleanup(parsed);
+        return valid;
+#else
+        return false;
+#endif
+    }
     URL_COMPONENTSA parts = { sizeof(parts) };
     parts.dwHostNameLength = parts.dwUrlPathLength = 1;
-    if (!InternetCrackUrlA(url.c_str(), 0, 0, &parts)) return false;
+    if (!api.crackUrl(url.c_str(), 0, 0, &parts)) return false;
     if (parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS) return false;
     if (!parts.dwHostNameLength || !parts.nPort ||
         (parts.dwUrlPathLength && (parts.dwUrlPathLength != 1 || *parts.lpszUrlPath != '/'))) return false;
@@ -234,38 +313,106 @@ bool ParseEndpoint(const std::string& url, Endpoint& endpoint) {
     return true;
 }
 
-bool Request(const Settings& current, const char* path, const std::string* body, std::string& response) {
+#ifdef VNK_WOLFSSL
+CURLcode BridgeRoots(CURL*, void* context, void*) {
+    return KLoadRoots(static_cast<WOLFSSL_CTX*>(context), 1, Config.netplay.nKRootUpdate) ?
+        CURLE_OK : CURLE_SSL_CACERT_BADFILE;
+}
+
+size_t BridgeResponse(char* bytes, size_t size, size_t count, void* data) {
+    std::string& response = *static_cast<std::string*>(data);
+    if (!size || count > (maxResponse - response.size()) / size) return 0;
+    response.append(bytes, size * count);
+    return size * count;
+}
+
+bool CurlRequest(const Settings& current, const char* path, const std::string* body, std::string& response, bool secure) {
+    if (!KNetTlsReady() || curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return false;
+    struct RequestHandle {
+        RequestHandle() : curl(curl_easy_init()), headers(NULL) {}
+        ~RequestHandle() {
+            if (curl) curl_easy_cleanup(curl);
+            curl_slist_free_all(headers);
+            curl_global_cleanup();
+        }
+        bool AddHeader(const std::string& header) {
+            curl_slist* added = curl_slist_append(headers, header.c_str());
+            if (!added) return false;
+            headers = added;
+            return true;
+        }
+        CURL* curl;
+        curl_slist* headers;
+    } request;
+    CURL* curl = request.curl;
+    if (!curl || (!current.token.empty() && !request.AddHeader("Authorization: Bearer " + current.token)) ||
+        (body && !request.AddHeader("Content-Type: application/json"))) return false;
+    std::string url = current.endpoint;
+    if (url[url.size() - 1] == '/') url.resize(url.size() - 1);
+    url += path;
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, secure ? "https" : "http");
+    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    curl_easy_setopt(curl, CURLOPT_PATH_AS_IS, 1L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(timeout));
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "VirtuaNES-K Matterbridge");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request.headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, BridgeResponse);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
+    if (secure) {
+        curl_easy_setopt(curl, CURLOPT_SSLVERSION, CURL_SSLVERSION_TLSv1_3 | CURL_SSLVERSION_MAX_TLSv1_3);
+        curl_easy_setopt(curl, CURLOPT_CAINFO, NULL);
+        curl_easy_setopt(curl, CURLOPT_CAPATH, NULL);
+        curl_easy_setopt(curl, CURLOPT_SSL_CTX_FUNCTION, BridgeRoots);
+    }
+    if (body) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body->c_str());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body->size()));
+    }
+    long code = 0;
+    return curl_easy_perform(curl) == CURLE_OK &&
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code) == CURLE_OK && code >= 200 && code < 300 &&
+        (body || response.find('\0') == std::string::npos);
+}
+#endif
+
+bool Request(const InternetApi& api, const Settings& current, const char* path,
+             const std::string* body, std::string& response) {
     Endpoint endpoint;
-    if (!ParseEndpoint(current.endpoint, endpoint)) return false;
-    InternetHandle session(InternetOpenA("VirtuaNES-K Matterbridge", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0));
+    if (!ParseEndpoint(current.endpoint, endpoint, api)) return false;
+#ifdef VNK_WOLFSSL
+    if (!api.Ready() || (endpoint.secure && (Config.netplay.bKManagedRoots || !WinNetLoadRoots(NULL))))
+        return CurlRequest(current, path, body, response, endpoint.secure);
+#endif
+    InternetHandle session(api, api.open("VirtuaNES-K Matterbridge", INTERNET_OPEN_TYPE_DIRECT, NULL, NULL, 0));
     if (!session.handle) return false;
     DWORD limit = timeout;
-    InternetSetOption(session.handle, INTERNET_OPTION_CONNECT_TIMEOUT, &limit, sizeof(limit));
-    InternetSetOption(session.handle, INTERNET_OPTION_SEND_TIMEOUT, &limit, sizeof(limit));
-    InternetSetOption(session.handle, INTERNET_OPTION_RECEIVE_TIMEOUT, &limit, sizeof(limit));
-    InternetHandle connection(InternetConnectA(session.handle, endpoint.host.c_str(), endpoint.port,
+    api.setOption(session.handle, INTERNET_OPTION_CONNECT_TIMEOUT, &limit, sizeof(limit));
+    api.setOption(session.handle, INTERNET_OPTION_SEND_TIMEOUT, &limit, sizeof(limit));
+    api.setOption(session.handle, INTERNET_OPTION_RECEIVE_TIMEOUT, &limit, sizeof(limit));
+    InternetHandle connection(api, api.connect(session.handle, endpoint.host.c_str(), endpoint.port,
                                              NULL, NULL, INTERNET_SERVICE_HTTP, 0, 0));
     if (!connection.handle) return false;
     DWORD flags = INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_NO_AUTO_REDIRECT |
                   INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_AUTH | INTERNET_FLAG_NO_UI;
     if (endpoint.secure) flags |= INTERNET_FLAG_SECURE;
-    InternetHandle request(HttpOpenRequestA(connection.handle, body ? "POST" : "GET", path, NULL, NULL, NULL, flags, 0));
+    InternetHandle request(api, api.openRequest(connection.handle, body ? "POST" : "GET", path, NULL, NULL, NULL, flags, 0));
     if (!request.handle) return false;
     std::string headers;
     if (!current.token.empty()) headers = "Authorization: Bearer " + current.token + "\r\n";
     if (body) headers += "Content-Type: application/json\r\n";
-    if (!HttpSendRequestA(request.handle, headers.c_str(), static_cast<DWORD>(headers.size()),
+    if (!api.sendRequest(request.handle, headers.c_str(), static_cast<DWORD>(headers.size()),
                           body ? const_cast<char*>(body->data()) : NULL,
                           body ? static_cast<DWORD>(body->size()) : 0)) return false;
     DWORD code = 0, size = sizeof(code);
-    if (!HttpQueryInfoA(request.handle, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &code, &size, NULL) ||
+    if (!api.queryInfo(request.handle, HTTP_QUERY_STATUS_CODE | HTTP_QUERY_FLAG_NUMBER, &code, &size, NULL) ||
         code < 200 || code >= 300) return false;
     if (body) return true;
     char data[4096];
     DWORD received;
     DWORD started = GetTickCount();
     do {
-        if (!InternetReadFile(request.handle, data, sizeof(data), &received) ||
+        if (!api.read(request.handle, data, sizeof(data), &received) ||
             response.size() + received > maxResponse || GetTickCount() - started > timeout) return false;
         response.append(data, received);
     } while (received);
@@ -288,6 +435,7 @@ std::string ChatLine(const Message& message) {
 }
 
 unsigned __stdcall Run(void*) {
+    InternetApi api;
     HANDLE events[] = { stop, wake };
     char marker[64];
     sprintf(marker, "virtuanes-%lu-%lu", GetCurrentProcessId(), GetTickCount());
@@ -320,7 +468,7 @@ unsigned __stdcall Run(void*) {
             lastRevision = generation;
             std::string body;
             std::vector<Message> messages;
-            bool ok = Request(current, "/api/messages", NULL, body) && Json(body).Read(messages);
+            bool ok = Request(api, current, "/api/messages", NULL, body) && Json(body).Read(messages);
             lastPoll = GetTickCount();
             Lock lock(bridgeLock);
             if (revision == generation) {
@@ -339,7 +487,7 @@ unsigned __stdcall Run(void*) {
                 ",\"username\":" + Quote(message.username) + ",\"text\":" + Quote(message.text) +
                 ",\"userid\":" + Quote(marker) + "}";
             std::string response;
-            sendFailed = !Request(current, "/api/message", &body, response);
+            sendFailed = !Request(api, current, "/api/message", &body, response);
             if (sendFailed) {
                 Lock lock(bridgeLock);
                 if (revision == generation) status = "Cannot send to Matterbridge";
@@ -419,7 +567,8 @@ KDialogResult CALLBACK DialogProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM) {
     current.gateway = ReadEdit(dlg, IDC_K_BRIDGE_GATEWAY);
     current.nickname = ReadEdit(dlg, IDC_K_BRIDGE_NICK);
     Endpoint endpoint;
-    if (current.enabled && (!ParseEndpoint(current.endpoint, endpoint) || current.gateway.empty() ||
+    InternetApi api;
+    if (current.enabled && (!ParseEndpoint(current.endpoint, endpoint, api) || current.gateway.empty() ||
         current.token.find_first_of(" \r\n\t") != std::string::npos)) {
         MessageBoxA(dlg, "Enter an HTTP or HTTPS API URL and a gateway name. The optional token cannot contain whitespace.",
                     "Matterbridge", MB_OK | MB_ICONWARNING);

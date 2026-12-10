@@ -673,6 +673,9 @@ public:
 	RECT	rcChatPos;
 	BOOL bKRom, bKState, bKailleraState, bKSameDelay, bKBackBuffer, bKForceEncryption;
 	INT nKHostDelay, nKGuestDelay, nKMaxPlayers, nKEncryption;
+	volatile INT nKRootUpdate;
+	volatile BOOL bKManagedRoots;
+	BOOL bKFallbackEntropy;
 	BOOL bKUdp, bKDirectoryTls;
 	DWORD dwKPreferredCiphers, dwKDisallowedCiphers, dwKPreferredGroups, dwKDisallowedGroups;
 	CHAR szKDirectory[128];
@@ -694,6 +697,8 @@ public:
 		nKHostDelay = nKGuestDelay = -1;
 		nKMaxPlayers = 4;
 		nKEncryption = 2;
+		nKRootUpdate = 0;
+		bKManagedRoots = bKFallbackEntropy = FALSE;
 		bKForceEncryption = FALSE;
 		bKUdp = bKDirectoryTls = FALSE;
 		dwKPreferredCiphers = dwKDisallowedCiphers = dwKPreferredGroups = dwKDisallowedGroups = 0;

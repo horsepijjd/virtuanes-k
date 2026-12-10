@@ -5,6 +5,7 @@
 #include "DebugOut.h"
 
 #include "Config.h"
+#include "KEntropy.h"
 #include "Registry.h"
 
 #include "DirectInput.h"
@@ -531,6 +532,13 @@ WORD	szKeyTemp[64];
 	netplay.nKMaxPlayers = CRegistry::GetProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
 	const int configuredEncryption = CRegistry::GetProfileInt(section.c_str(), "Encryption", -1);
 	if (configuredEncryption >= 0 && configuredEncryption <= 2) netplay.nKEncryption = configuredEncryption;
+	const int rootInterval = CRegistry::GetProfileInt(section.c_str(), "RootUpdateInterval", 0);
+	if (rootInterval >= 0 && rootInterval <= 2) netplay.nKRootUpdate = rootInterval;
+	netplay.bKManagedRoots = CRegistry::GetProfileInt(section.c_str(), "UseManagedRoots", 0) != 0;
+	netplay.bKFallbackEntropy = CRegistry::GetProfileInt(section.c_str(), "UseFallbackEntropy", 0) != 0;
+#ifdef VNK_WOLFSSL
+	WinNetSetFallbackEntropy(netplay.bKFallbackEntropy);
+#endif
 	netplay.bKForceEncryption = CRegistry::GetProfileInt(section.c_str(), "ForceEncryption", configuredEncryption == 1 || configuredEncryption == 2) != 0;
 	CRegistry::GetProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory, sizeof(netplay.szKDirectory));
 	netplay.bKUdp = CRegistry::GetProfileInt(section.c_str(), "UdpNetplay", netplay.bKUdp) != 0;
@@ -768,6 +776,9 @@ CHAR	keys[64];
 	CRegistry::WriteProfileInt(section.c_str(), "GuestInputDelay", netplay.nKGuestDelay);
 	CRegistry::WriteProfileInt(section.c_str(), "MaxPlayers", netplay.nKMaxPlayers);
 	CRegistry::WriteProfileInt(section.c_str(), "Encryption", netplay.nKEncryption);
+	CRegistry::WriteProfileInt(section.c_str(), "RootUpdateInterval", netplay.nKRootUpdate);
+	CRegistry::WriteProfileInt(section.c_str(), "UseManagedRoots", netplay.bKManagedRoots);
+	CRegistry::WriteProfileInt(section.c_str(), "UseFallbackEntropy", netplay.bKFallbackEntropy);
 	CRegistry::WriteProfileInt(section.c_str(), "ForceEncryption", netplay.bKForceEncryption);
 	CRegistry::WriteProfileString(section.c_str(), "WaitingGameDirectory", netplay.szKDirectory);
 	CRegistry::WriteProfileInt(section.c_str(), "UdpNetplay", netplay.bKUdp);

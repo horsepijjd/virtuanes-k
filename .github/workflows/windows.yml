@@ -12,9 +12,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-      - name: Install x64 zlib
-        if: matrix.arch == 'x64'
-        run: vcpkg install zlib:x64-windows-static
       - name: Build the executable
         shell: powershell
         run: |
@@ -23,11 +20,9 @@ jobs:
           if (!$compiler) { throw 'Visual C++ build tools are missing' }
           $arch = '${{ matrix.arch }}'
           $options = @{ Toolchain = $arch; VS2019 = $compiler; OutputDirectory = "build/release/$arch" }
-          if ($arch -eq 'x64') {
-            $options.Zlib = Join-Path $env:VCPKG_INSTALLATION_ROOT 'installed/x64-windows-static/lib/zlib.lib'
-          }
           .\build.ps1 @options
           $options.WolfSSL = $true
+          $options.CryptoTest = $true
           $options.OutputDirectory = "build/secure/$arch"
           .\build.ps1 @options
       - name: Package release candidate

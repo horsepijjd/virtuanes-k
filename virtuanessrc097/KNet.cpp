@@ -30,6 +30,8 @@
 #include <wolfssl/wolfcrypt/ecc.h>
 #include <wolfssl/wolfcrypt/hash.h>
 #include <wolfssl/wolfcrypt/random.h>
+#include "KCa.h"
+#include "../third_party/wolf-aes.h"
 
 struct KSecureStream {
     KSecureStream(SOCKET fd, bool useDatagrams) : socket(fd), context(NULL), session(NULL), datagrams(useDatagrams),
@@ -46,7 +48,21 @@ struct KSecureStream {
     KBytes input, output, plaintext;
     size_t inputUsed, outputUsed, plaintextUsed;
 };
+
+int KNetTlsReady() {
+    static const int initialized = ConfigureWolfAes() == 0 ? wolfSSL_Init() : WOLFSSL_FAILURE;
+    return initialized == WOLFSSL_SUCCESS;
+}
 #endif
+
+bool KNetAesAccelerated() {
+#ifdef VNK_WOLFSSL
+    static const bool available = WolfAesAvailable() != 0;
+    return available;
+#else
+    return false;
+#endif
+}
 
 void KConnection::Close() {
 #ifdef VNK_WOLFSSL
@@ -352,14 +368,9 @@ std::string Hex(const std::string& text);
 #ifdef VNK_WOLFSSL
 const char generatedCertificateName[] = "VirtuaNES-K Generated Netplay Certificate";
 
-bool TlsReady() {
-    static const int initialized = wolfSSL_Init();
-    return initialized == WOLFSSL_SUCCESS;
-}
-
 bool RandomBytes(BYTE* bytes, unsigned size) {
     WC_RNG rng;
-    if (!TlsReady() || wc_InitRng(&rng) != 0) return false;
+    if (!KNetTlsReady() || wc_InitRng(&rng) != 0) return false;
     const bool ok = wc_RNG_GenerateBlock(&rng, bytes, size) == 0;
     wc_FreeRng(&rng);
     return ok;
@@ -428,7 +439,7 @@ std::string CertificateFingerprint(const BYTE* der, int length) {
 
 bool NewHostCertificate(KBytes& certificate, KBytes& privateKey, std::string& fingerprint) {
     WC_RNG rng;
-    if (!TlsReady() || wc_InitRng(&rng) != 0) return false;
+    if (!KNetTlsReady() || wc_InitRng(&rng) != 0) return false;
     ecc_key key;
     int certLength = 0, keyLength = 0;
     BYTE certDer[2048], keyDer[256];
@@ -489,7 +500,7 @@ bool LoadHostKey(WOLFSSL_CTX* context, const KBytes& certificate, const KBytes& 
 
 bool LoadCustomCertificate(const KSetup& setup, KBytes& certificate, KBytes& key, std::string& fingerprint) {
     const size_t pemLimit = 128 * 1024;
-    if (!TlsReady() || !KReadFile(setup.certificateFile.c_str(), certificate, pemLimit) || certificate.empty() ||
+    if (!KNetTlsReady() || !KReadFile(setup.certificateFile.c_str(), certificate, pemLimit) || certificate.empty() ||
         !KReadFile(setup.privateKeyFile.c_str(), key, pemLimit) || key.empty()) return false;
     WOLFSSL_CTX* context = wolfSSL_CTX_new(wolfTLSv1_3_server_method());
     if (!context) return false;
@@ -516,7 +527,7 @@ int AlgorithmOrder(const KAlgorithmPolicy& policy, int count, int* order, int& p
 bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privateKey, bool pem,
               bool verifySystem, const std::string& dns,
               const volatile LONG* cancel, const KSetup* options = NULL) {
-    if (!TlsReady()) return false;
+    if (!KNetTlsReady()) return false;
     const bool server = certificate != NULL;
     const bool datagrams = options && options->udp;
     channel.tls = new KSecureStream(channel.socket, datagrams);
@@ -557,7 +568,8 @@ bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privat
     if (server) {
         if (!LoadHostKey(tls.context, *certificate, *privateKey, pem) ||
             wolfSSL_CTX_no_ticket_TLSv13(tls.context) != 0) return false;
-    } else if (verifySystem && wolfSSL_CTX_load_system_CA_certs(tls.context) != WOLFSSL_SUCCESS) return false;
+    } else if (verifySystem &&
+        !KLoadRoots(tls.context, Config.netplay.bKManagedRoots, Config.netplay.nKRootUpdate)) return false;
     tls.session = wolfSSL_new(tls.context);
     if (!tls.session) return false;
     if (!server && options) {
@@ -845,6 +857,16 @@ int KPacketReader::Poll(const KConnection& peer, BYTE type, size_t limit) {
 void KPacketReader::Reset() {
     headerSize = bodySize = bindingSize = 0;
     body.clear();
+}
+
+const char* KNetUpdateRoots() {
+#ifdef VNK_WOLFSSL
+    if (!KNetTlsReady()) return "Could not initialize TLS.";
+    KUpdateRoots(Config.netplay.nKRootUpdate, 1);
+    return KRootUpdateStatus();
+#else
+    return "";
+#endif
 }
 
 KSetup::KSetup() : host(false), romTransfer(false), stateTransfer(false), separateDelay(false),
@@ -1988,7 +2010,8 @@ bool KNetwork::Kaillera(HWND parent, const char* currentRom) {
         if (currentTitle.empty()) currentTitle = KKailleraTitle(currentRom);
         if (!currentTitle.empty()) kailleraGames[currentTitle] = currentRom;
     }
-    char appName[] = VIRTUANES_CAPTION;
+    // Keep matchmaking compatible with existing Kaillera clients.
+    char appName[] = "VirtuaNES-K 0.97.1";
     std::vector<char> games;
     for (std::map<std::string, std::string>::const_iterator it = kailleraGames.begin(); it != kailleraGames.end(); ++it) {
         const std::string& title = it->first;

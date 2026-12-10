@@ -6,6 +6,7 @@
 #include "VirtuaNESres.h"
 #include "App.h"
 #include "Config.h"
+#include "KEntropy.h"
 #include "Nes.h"
 
 namespace {
@@ -152,6 +153,10 @@ void Controls(HWND window, const Dialog& dialog) {
 #endif
     for (int cipher = 0; cipher < KCipherCount; ++cipher) Enable(window, IDC_K_CIPHER_AES128 + cipher, editAlgorithms);
     for (int group = 0; group < KGroupCount; ++group) Enable(window, IDC_K_GROUP_P256_MLKEM + group, editAlgorithms);
+    Enable(window, IDC_K_MANAGED_ROOTS, editAlgorithms);
+    Enable(window, IDC_K_ROOT_INTERVAL, editAlgorithms);
+    Enable(window, IDC_K_ROOT_UPDATE, editAlgorithms);
+    Enable(window, IDC_K_FALLBACK_ENTROPY, editAlgorithms);
     bool canSeparate = MaxPlayers(window) > 2 && (idle || players > 2);
     bool separate = host ? canSeparate && !Config.netplay.bKSameDelay : KNet.SeparateDelay();
     bool guestMayChoose = idle || (KNet.WaitingSlot() > 0 && separate && !KNet.Starting());
@@ -347,7 +352,24 @@ void StartWaitingGame(HWND window, Dialog& dialog) {
 KDialogResult CALLBACK NetSubwindow(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
     if (message == WM_INITDIALOG) {
         SetWindowLongPtr(window, GWLP_USERDATA, lParam);
+        if (GetDlgItem(window, IDC_K_HW_CIPHER_NOTE)) {
+            SetDlgItemText(window, IDC_K_HW_CIPHER_NOTE, KNetAesAccelerated() ?
+                "Green highlights hybrid ML-KEM and AES-NI" : "Green highlights hybrid ML-KEM");
+        }
         return TRUE;
+    }
+    if (message == WM_CTLCOLORSTATIC) {
+        const int id = GetDlgCtrlID(reinterpret_cast<HWND>(lParam));
+        const bool hybrid = id == IDC_K_P256_MLKEM_NAME || id == IDC_K_X25519_MLKEM_NAME || id == IDC_K_P384_MLKEM_NAME;
+        const bool accelerated = (id == IDC_K_AES128_NAME || id == IDC_K_AES256_NAME) && KNetAesAccelerated();
+        if (hybrid || accelerated) {
+            HDC dc = reinterpret_cast<HDC>(wParam);
+            const COLORREF background = GetSysColor(COLOR_3DFACE);
+            const bool dark = GetRValue(background) + GetGValue(background) + GetBValue(background) < 384;
+            SetTextColor(dc, dark ? RGB(128, 234, 163) : RGB(0, 105, 52));
+            SetBkColor(dc, background);
+            return reinterpret_cast<KDialogResult>(GetSysColorBrush(COLOR_3DFACE));
+        }
     }
     HWND owner = reinterpret_cast<HWND>(GetWindowLongPtr(window, GWLP_USERDATA));
     if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wParam) == IDCANCEL)) {
@@ -391,6 +413,12 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
         InitAlgorithmOptions(window, IDC_K_GROUP_P256_MLKEM, KGroupCount,
             KAlgorithmPolicy(Config.netplay.dwKPreferredGroups, Config.netplay.dwKDisallowedGroups));
         ShowAlgorithmStatus(window);
+        Check(window, IDC_K_MANAGED_ROOTS, Config.netplay.bKManagedRoots);
+        Check(window, IDC_K_FALLBACK_ENTROPY, Config.netplay.bKFallbackEntropy);
+        const char* rootIntervals[] = { "Monthly", "Weekly", "Manual" };
+        for (int interval = 0; interval < 3; ++interval)
+            ItemMessage(window, IDC_K_ROOT_INTERVAL, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rootIntervals[interval]));
+        ItemMessage(window, IDC_K_ROOT_INTERVAL, CB_SETCURSEL, Config.netplay.nKRootUpdate, 0);
         ShowConnectionInfo(window);
         SetItemText(window, IDC_K_PORT, Config.netplay.szRecentPort[0]);
         SetItemText(window, IDC_K_ADDRESS, dialog->joinAddress ? dialog->joinAddress : Config.netplay.szRecentHost[0]);
@@ -515,6 +543,11 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
     }
     const int command = LOWORD(wParam);
     if (HIWORD(wParam) == CBN_SELCHANGE) {
+        if (command == IDC_K_ROOT_INTERVAL) {
+            const LRESULT choice = ItemMessage(window, IDC_K_ROOT_INTERVAL, CB_GETCURSEL, 0, 0);
+            if (choice >= 0 && choice <= 2) Config.netplay.nKRootUpdate = static_cast<int>(choice);
+            return TRUE;
+        }
         if (command >= IDC_K_CIPHER_AES128 && command < IDC_K_CIPHER_AES128 + KCipherCount) {
             const KAlgorithmPolicy policy = ReadAlgorithmOptions(window, IDC_K_CIPHER_AES128, KCipherCount);
             Config.netplay.dwKPreferredCiphers = policy.preferred;
@@ -531,6 +564,20 @@ KDialogResult CALLBACK NetProc(HWND window, UINT message, WPARAM wParam, LPARAM 
         }
     }
     switch (LOWORD(wParam)) {
+#ifdef VNK_WOLFSSL
+        case IDC_K_MANAGED_ROOTS:
+            Config.netplay.bKManagedRoots = Checked(window, IDC_K_MANAGED_ROOTS);
+            return TRUE;
+        case IDC_K_FALLBACK_ENTROPY:
+            Config.netplay.bKFallbackEntropy = Checked(window, IDC_K_FALLBACK_ENTROPY);
+            WinNetSetFallbackEntropy(Config.netplay.bKFallbackEntropy);
+            return TRUE;
+        case IDC_K_ROOT_UPDATE:
+            SetItemText(window, IDC_K_ROOT_STATUS, "Checking CA bundle...");
+            UpdateWindow(NetItem(window, IDC_K_ROOT_STATUS));
+            SetItemText(window, IDC_K_ROOT_STATUS, KNetUpdateRoots());
+            return TRUE;
+#endif
         case IDOK: case IDC_K_JOIN_LISTED: Start(window, *dialog); return TRUE;
         case IDC_K_CERTIFICATE: ChooseCertificate(window); return TRUE;
         case IDC_K_LEGACY: EndDialog(window, KDialogLegacy); return TRUE;
