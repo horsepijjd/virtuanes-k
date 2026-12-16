@@ -55,7 +55,7 @@ PAD::~PAD()
 
 void	PAD::Reset()
 {
-	pad1bit = pad2bit = 0;
+	pad1bit = pad2bit = pad3bit = pad4bit = 0;
 	bStrobe = FALSE;
 
 //	if( !bZapperMode ) {

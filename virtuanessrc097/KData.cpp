@@ -1,4 +1,5 @@
 #include "KNet.h"
+#include <wincrypt.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -36,9 +37,22 @@ private:
 };
 
 bool Image(KBytes& image, size_t& offset, size_t& size) {
+    if (!image.empty() && RawFds(&image[0], static_cast<DWORD>(image.size()))) {
+        image.insert(image.begin(), 16, static_cast<BYTE>(0));
+        memcpy(&image[0], "FDS\x1a", 4);
+        image[4] = static_cast<BYTE>((image.size() - 16) / 65500);
+    }
+    if (image.size() >= 16 && !memcmp(&image[0], "FDS\x1a", 4)) {
+        offset = 16;
+        size = 65500UL * image[4];
+        if (!size || image[4] > 8 || image.size() != offset + size) return false;
+        memset(&image[5], 0, 11);
+        return true;
+    }
     NESHEADER header;
     if (image.size() < sizeof(header) || memcmp(&image[0], "NES\x1a", 4)) return false;
     memcpy(&header, &image[0], sizeof(header));
+    if (((header.control1 >> 4) | (header.control2 & 0xf0)) == 20) return false;
     if (!header.PRG_PAGE_SIZE || (header.IsNes2() && !header.HasLegacyLayout())) return false;
     offset = sizeof(header) + ((header.control1 & ROM::ROM_TRAINER) ? 512 : 0);
     size = header.PRG_PAGE_SIZE * 16384UL + header.CHR_PAGE_SIZE * 8192UL;
@@ -88,18 +102,16 @@ std::string FindName(const BYTE hash[32]) {
     return "";
 }
 
-std::string GameName(const char* path, const BYTE* rom, DWORD size) {
-    BYTE hash[32];
-    KSha256(rom, size, hash);
-    std::string title = FindName(hash);
+std::string GameName(const char* path, const BYTE* rom, DWORD size, const BYTE hash[32]) {
+    std::string title = size % 65500 == 0 ? KDatabaseTitle(rom, size) : FindName(hash);
     if (!title.empty()) return title;
     char suffix[16];
     sprintf(suffix, " [%08lX]", CRC::CrcRev(size, const_cast<BYTE*>(rom)));
     return CPathlib::SplitFnameExt(path) + suffix;
 }
 
-std::string KailleraName(const char* path, const BYTE* rom, DWORD size) {
-    std::string title = GameName(path, rom, size);
+std::string KailleraName(const char* path, const BYTE* rom, DWORD size, const BYTE hash[32]) {
+    std::string title = GameName(path, rom, size, hash);
     // Preserve the CRC suffix when Kaillera's title limit trims a long filename.
     return title.size() > 120 ? title.substr(0, 109) + title.substr(title.size() - 11) : title;
 }
@@ -120,7 +132,7 @@ struct CachedRom {
 };
 
 typedef std::map<std::string, CachedRom> RomCache;
-const char romCacheTag[] = "VNKROM2";
+const char romCacheTag[] = "VNKROM4";
 const size_t maximumCacheEntries = 32768;
 
 std::string RomFolder() {
@@ -217,6 +229,34 @@ bool ValidState(NES* nes, const KBytes& data) {
 }
 }
 
+std::string KDatabaseTitle(const BYTE* image, DWORD size) {
+    BYTE key[32] = { 0 };
+    if (size < 16) return "";
+    if (!memcmp(image, "NES\x1a", 4)) {
+        KSha256(image, size, key);
+    } else {
+        // No-Intro hashes disk sides without the optional 16-byte wrapper.
+        if (!memcmp(image, "FDS\x1a", 4)) {
+            image += 16;
+            size -= 16;
+        }
+        if (!size || size % 65500 || size > 8 * 65500) return "";
+        HCRYPTPROV provider;
+        if (!CryptAcquireContextA(&provider, NULL, NULL, PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) return "";
+        HCRYPTHASH hash;
+        bool ok = false;
+        if (CryptCreateHash(provider, CALG_SHA1, 0, 0, &hash)) {
+            DWORD length = 20;
+            ok = CryptHashData(hash, image, size, 0) &&
+                 CryptGetHashParam(hash, HP_HASHVAL, key, &length, 0) && length == 20;
+            CryptDestroyHash(hash);
+        }
+        CryptReleaseContext(provider, 0);
+        if (!ok) return "";
+    }
+    return FindName(key);
+}
+
 bool KReadFile(const char* path, KBytes& data, size_t limit) {
     data.clear();
     FILE* file = fopen(path, "rb");
@@ -245,19 +285,22 @@ bool KReadRomImage(const char* path, KSetup& setup) {
     size_t offset, size;
     if (!OriginalImage(path, setup.rom, offset, size)) return false;
     setup.rom.resize(offset + size);
+    setup.settings[4] = setup.rom[0] == 'F' ? 1 : 0;
+    if (setup.settings[4] && setup.host)
+        setup.stateTransfer = setup.allowLateJoin = setup.backBuffer = false;
     KSha256(&setup.rom[0], static_cast<DWORD>(setup.rom.size()), setup.identity);
-    setup.title = GameName(path, &setup.rom[offset], static_cast<DWORD>(size));
+    setup.title = GameName(path, &setup.rom[offset], static_cast<DWORD>(size), setup.identity);
     return true;
 }
 
 bool KReadRom(NES* nes, KSetup& setup) {
-    if (!nes || nes->rom->IsIpsPatched() || nes->rom->IsNSF() || nes->rom->GetMapperNo() == 20 ||
+    if (!nes || nes->rom->IsIpsPatched() || nes->rom->IsNSF() ||
         !KReadRomImage(nes->rom->GetFullPathName(), setup)) return false;
     setup.settings[0] = static_cast<BYTE>(nes->GetRenderMethod());
     setup.settings[1] = static_cast<BYTE>(nes->GetIrqType());
     setup.settings[2] = nes->GetFrameIRQmode() ? 1 : 0;
     setup.settings[3] = nes->GetVideoMode() ? 1 : 0;
-    setup.settings[4] = 0;
+    if ((nes->rom->GetMapperNo() == 20) != (setup.rom[0] == 'F')) return false;
     return true;
 }
 
@@ -273,7 +316,9 @@ std::string KKailleraTitle(const char* path) {
     KBytes image;
     size_t offset, size;
     if (!OriginalImage(path, image, offset, size)) return "";
-    return KailleraName(path, &image[offset], static_cast<DWORD>(size));
+    BYTE hash[32];
+    KSha256(&image[0], static_cast<DWORD>(offset + size), hash);
+    return KailleraName(path, &image[offset], static_cast<DWORD>(size), hash);
 }
 
 bool KMatchRomPath(const char* path, const BYTE identity[32]) {
@@ -311,7 +356,7 @@ void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
                 continue;
             }
             std::string ext = CPathlib::SplitExt(item.cFileName);
-            if (lstrcmpi(ext.c_str(), ".nes") && lstrcmpi(ext.c_str(), ".zip") && lstrcmpi(ext.c_str(), ".lzh") &&
+            if (lstrcmpi(ext.c_str(), ".nes") && lstrcmpi(ext.c_str(), ".fds") && lstrcmpi(ext.c_str(), ".zip") && lstrcmpi(ext.c_str(), ".lzh") &&
                 lstrcmpi(ext.c_str(), ".rar") && lstrcmpi(ext.c_str(), ".cab")) continue;
             RomStamp stamp;
             stamp.sizeHigh = item.nFileSizeHigh;
@@ -330,7 +375,7 @@ void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
             KSha256(&image[0], static_cast<DWORD>(offset + size), entry.game.identity);
             entry.stamp = stamp;
             entry.game.path = path;
-            entry.game.title = KailleraName(path.c_str(), &image[offset], static_cast<DWORD>(size));
+            entry.game.title = KailleraName(path.c_str(), &image[offset], static_cast<DWORD>(size), entry.game.identity);
             current[path] = entry;
             changed = true;
         } while (!(cancel && *cancel) && current.size() < maximumCacheEntries && FindNextFile(search, &item));
@@ -342,13 +387,44 @@ void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
     for (RomCache::const_iterator it = current.begin(); it != current.end(); ++it) games.push_back(it->second.game);
 }
 
-void KCaptureSave(NES* nes, KBytes& data) {
+void KCaptureSave(NES* nes, KBytes& data, const KBytes& original) {
     data.clear();
+    if (nes->rom->GetMapperNo() == 20) {
+        // Only transfer changes relative to the original disk. An unchanged
+        // disk compresses to a short run of zeros, even for eight sides.
+        size_t length = 65500UL * nes->rom->GetDiskNo();
+        if (original.size() != length + 16 || original[0] != 'F') return;
+        data.resize(32 + length);
+        KSha256(nes->rom->GetDISKBIOS(), 8192, &data[0]);
+        for (size_t i = 0; i < length; ++i)
+            data[32 + i] = original[16 + i] ^ nes->rom->GetPROM()[16 + i];
+        return;
+    }
     const int length = nes->GetSAVERAM_SIZE();
     if (nes->rom->IsSAVERAM() && length > 0 && length <= sizeof(WRAM)) data.assign(WRAM, WRAM + length);
 }
 
-bool KApplySave(NES* nes, const KBytes& data) {
+bool KDiskSaveMatches(NES* nes, const BYTE* data, size_t size) {
+    BYTE bios[32];
+    KSha256(nes->rom->GetDISKBIOS(), 8192, bios);
+    return size == 32 + 65500UL * nes->rom->GetDiskNo() && !memcmp(bios, data, 32);
+}
+
+bool KApplySave(NES* nes, const KSetup& setup) {
+    const KBytes& data = setup.save;
+    if (nes->rom->GetMapperNo() == 20) {
+        size_t length = 65500UL * nes->rom->GetDiskNo();
+        if (data.empty() || !KDiskSaveMatches(nes, &data[0], data.size())) return false;
+        KSetup original;
+        if (!KReadRomImage(nes->rom->GetFullPathName(), original) ||
+            original.rom.size() != length + 16 || memcmp(original.identity, setup.identity, 32)) return false;
+        for (size_t i = 0; i < length; ++i) {
+            nes->rom->GetPROM()[16 + i] = original.rom[16 + i] ^ data[32 + i];
+            nes->rom->GetDISK()[16 + i] = data[32 + i] ? 0xff : 0;
+        }
+        memset(DRAM, 0, sizeof(DRAM));
+        return true;
+    }
     if (!nes->rom->IsSAVERAM()) return data.empty();
     if (data.size() != static_cast<size_t>(nes->GetSAVERAM_SIZE()) || data.size() > sizeof(WRAM)) return false;
     if (!data.empty()) memcpy(WRAM, &data[0], data.size());

@@ -1353,7 +1353,7 @@ void	NES::LoadDISK()
 
 void	NES::SaveDISK()
 {
-	if (m_bReadOnlyMedia) return;
+	if (m_bNetSharedSave || m_bReadOnlyMedia) return;
 	if( rom->GetMapperNo() != 20 )
 		return;
 

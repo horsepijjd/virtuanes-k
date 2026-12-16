@@ -3,12 +3,12 @@
 
 // VirtuaNES version
 #define	VIRTUANES_VERSION		0x0097
-#define	VIRTUANES_FIXVERSION		".1a"
+#define	VIRTUANES_FIXVERSION		".2"
 #define	VIRTUANES_PLUGIN_VERSION	0x0095
 
 // VirtuaNES window class
 #define	VIRTUANES_WNDCLASS		"VirtuaNESwndclass"
-#define	VIRTUANES_CAPTION		"VirtuaNES-K 0.97.1a"
+#define	VIRTUANES_CAPTION		"VirtuaNES-K 0.97.2"
 #define	VIRTUANES_MUTEX			"VirtuaNESmutex"
 
 // VirtuaNES Website

@@ -78,8 +78,9 @@ struct KRomEntry {
 };
 
 struct KFrame {
-    KFrame() : pads(0) {}
+    KFrame() : pads(0), disk(0) {}
     DWORD pads;
+    BYTE disk; // 0 = idle, 1 = eject, 2..9 = side A..H
     KBytes state;
     std::vector<std::string> chat;
 };
@@ -124,6 +125,7 @@ public:
     bool StatesAllowed() const { return setup.stateTransfer; }
     bool BackBuffer() const { return active == 1 && setup.backBuffer; }
     bool Exchange(BYTE input, KFrame& frame, const KBytes& state, NES* nes);
+    void QueueDisk(BYTE command);
     bool SubmitInput(BYTE input);
     int PollFrame(KFrame& frame, const KBytes& state, NES* nes);
     unsigned long PendingFrames() const { return submitted - sequence; }
@@ -203,6 +205,7 @@ private:
     std::vector<KAdmission> spectators;
     KAdmission pendingAdmission;
     unsigned long sequence, submitted, inputStart;
+    std::deque<BYTE> diskCommands;
     DWORD lastFrameTime;
     KPacketReader frameReader, inputReaders[3];
     bool inputReady[3], frameStarted;
@@ -229,14 +232,16 @@ bool KReadRomImage(const char* path, KSetup& setup);
 bool KCheckRom(KBytes& data, const BYTE identity[32]);
 void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel = NULL);
 bool KMatchRomPath(const char* path, const BYTE identity[32]);
+std::string KDatabaseTitle(const BYTE* image, DWORD size);
 std::string KKailleraTitle(const char* path);
 bool KReadFile(const char* path, KBytes& data, size_t limit);
 bool KWriteFile(const char* path, const KBytes& data);
 bool KCaptureState(NES* nes, KBytes& data);
 bool KApplyState(NES* nes, const KBytes& data);
 bool KValidState(NES* nes, const KBytes& data);
-void KCaptureSave(NES* nes, KBytes& data);
-bool KApplySave(NES* nes, const KBytes& data);
+void KCaptureSave(NES* nes, KBytes& data, const KBytes& original);
+bool KDiskSaveMatches(NES* nes, const BYTE* data, size_t size);
+bool KApplySave(NES* nes, const KSetup& setup);
 bool KListGames(const char* directory, bool secure, std::vector<std::string>& addresses,
                 std::vector<std::string>& labels, std::vector<std::string>& fingerprints,
                 std::vector<BYTE>& transports);

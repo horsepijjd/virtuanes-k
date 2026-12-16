@@ -103,7 +103,7 @@ LONG	FileSize;
 			&& header.ID[2] == 'S' && header.ID[3] == 'M') {
 			// ヘッダコピー
 			memcpy( &header, temp, sizeof(NESHEADER) );
-		} else {
+		} else if (!RawFds(temp, FileSize)) {
 			FREE( temp );
 
 			if( !UnCompress( fname, &temp, (LPDWORD)&FileSize ) ) {
@@ -114,6 +114,18 @@ LONG	FileSize;
 			if (FileSize < (LONG)sizeof(NESHEADER))
 				throw CApp::GetErrorString(IDS_ERROR_SMALLFILE);
 			::memcpy( &header, temp, sizeof(NESHEADER) );
+		}
+
+		if (RawFds(temp, FileSize)) {
+			LPBYTE wrapped = (LPBYTE)realloc(temp, FileSize + 16);
+			if (!wrapped) throw CApp::GetErrorString(IDS_ERROR_OUTOFMEMORY);
+			temp = wrapped;
+			memmove(temp + 16, temp, FileSize);
+			memset(temp, 0, 16);
+			memcpy(temp, "FDS\x1a", 4);
+			temp[4] = (BYTE)(FileSize / 65500);
+			FileSize += 16;
+			memcpy(&header, temp, sizeof(header));
 		}
 
 		// Since the zip/fds/nes is defrosted and raw, now apply the patch
@@ -139,7 +151,7 @@ LONG	FileSize;
 		if( header.ID[0] == 'N' && header.ID[1] == 'E'
 		 && header.ID[2] == 'S' && header.ID[3] == 0x1A ) {
 		// 普通のNESファイル
-			if (header.IsNes2() && !header.HasLegacyLayout())
+			if (((header.control1 >> 4) | (header.control2 & 0xf0)) == 20 || (header.IsNes2() && !header.HasLegacyLayout()))
 				throw CApp::GetErrorString(IDS_ERROR_UNSUPPORTFORMAT);
 			PRGsize = (LONG)header.PRG_PAGE_SIZE*0x4000;
 			CHRsize = (LONG)header.CHR_PAGE_SIZE*0x2000;
@@ -203,7 +215,7 @@ LONG	FileSize;
 				// ディスクサイズが異常です
 				throw	CApp::GetErrorString( IDS_ERROR_ILLEGALDISKSIZE );
 			}
-			if( diskno > 8 ) {
+			if( !diskno || diskno > 8 ) {
 				// 8面より多いディスクは対応していません
 				throw	CApp::GetErrorString( IDS_ERROR_UNSUPPORTDISK );
 			}
@@ -277,6 +289,8 @@ LONG	FileSize;
 				throw	CApp::GetErrorString( IDS_ERROR_OUTOFMEMORY );
 			}
 
+			if (FileSize < (!memcmp(bios, "NES\x1a", 4) ? 0x8010 : 8192))
+				throw CApp::GetErrorString(IDS_ERROR_SMALLFILE);
 			if( bios[0] == 'N' && bios[1] == 'E' && bios[2] == 'S' && bios[3] == 0x1A ) {
 			// NES形式BIOS
 				::memcpy( lpDiskBios, bios+0x6010, 8*1024 );
@@ -428,7 +442,10 @@ NESHEADER	header;
 		FCLOSE( fp );
 		return	IDS_ERROR_READ;
 	}
+	fseek(fp, 0, SEEK_END);
+	LONG bytes = ftell(fp);
 	FCLOSE( fp );
+	if (RawFds(&header, bytes)) return 0;
 
 	if( header.ID[0] == 'N' && header.ID[1] == 'E'
 	 && header.ID[2] == 'S' && header.ID[3] == 0x1A ) {
@@ -456,6 +473,7 @@ NESHEADER	header;
 		}
 		memcpy( &header, temp, sizeof(NESHEADER) );
 		FREE( temp );
+		if (RawFds(&header, size)) return 0;
 		if( header.ID[0] == 'N' && header.ID[1] == 'E'
 		 && header.ID[2] == 'S' && header.ID[3] == 0x1A ) {
 			DWORD expected = sizeof(NESHEADER) + (header.control1 & ROM_TRAINER ? 512 : 0)

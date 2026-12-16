@@ -27,6 +27,7 @@ using namespace std;
 
 #include "Wnd.h"
 #include "LauncherDlg.h"
+#include "KNet.h"
 
 #include "rom.h"
 #include "romdb.h"
@@ -690,6 +691,14 @@ string	path;
 			// ヘッダコピー
 //			memcpy( &header, temp, sizeof(NESHEADER) );
 		} else {
+			if( RawFds(temp, FileSize) ) {
+				fl.mapper = 20;
+				fl.info = "Disk";
+				fl.prg_size = FileSize / 65500;
+				fl.title = KDatabaseTitle(temp, FileSize);
+				FREE(temp);
+				return;
+			}
 			FREE( temp );
 			temp = NULL;
 			if( !UnCompress( path.c_str(), &temp, (LPDWORD)&FileSize ) )
@@ -757,6 +766,8 @@ string	path;
 					fl.price        = db.price;
 					fl.genre        = db.genre;
 				}
+				const string title = KDatabaseTitle(temp, FileSize);
+				if (!title.empty()) fl.title = title;
 			} else {
 				fl.mapper |= 0x1000;
 			}
@@ -771,6 +782,8 @@ string	path;
 				// ディスクサイズが異常です
 				fl.mapper |= 0x1000;
 				fl.info = "Bad FDS size";
+			} else {
+				fl.title = KDatabaseTitle(temp, FileSize);
 			}
 		} else if( header.ID[0] == 'N' && header.ID[1] == 'E'
 			&& header.ID[2] == 'S' && header.ID[3] == 'M') {

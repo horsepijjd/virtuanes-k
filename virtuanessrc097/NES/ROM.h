@@ -10,10 +10,16 @@
 
 #pragma warning(disable:4786)
 #include <string>
+#include <string.h>
 using namespace std;
 
 #include "typedef.h"
 #include "macro.h"
+
+inline bool RawFds(const void* bytes, DWORD size) {
+    return size >= 65500 && size <= 8 * 65500 && size % 65500 == 0 &&
+           !memcmp(bytes, "\x01*NINTENDO-HVC*", 15);
+}
 
 #pragma pack( push, 1 )
 

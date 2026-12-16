@@ -344,6 +344,11 @@ void PollControllers(NES* nes) {
 }
 
 bool ApplyModernFrame(NES* nes, const KFrame& frame) {
+	if (frame.disk) {
+		if (nes->rom->GetMapperNo() != 20 || frame.disk > nes->rom->GetDiskNo() + 1) return false;
+		nes->Command(static_cast<NES::NESCOMMAND>(NES::NESCMD_DISK_EJECT + frame.disk - 1));
+		DirectDraw.SetMessageString(frame.disk == 1 ? "Disk ejected." : "Disk inserted.");
+	}
 	if (!frame.state.empty()) {
 		StopAutomatic(nes);
 		if (!KApplyState(nes, frame.state)) return false;
@@ -837,9 +842,11 @@ INT	nNetTimeoutCount = 0;
 
 				case	EV_DISK_COMMAND:
 					if( g_nes ) {
-						if( !NetPlay.IsConnect() ) {
+						if (KNet.Connected()) {
+							if (Param >= 0 && Param <= g_nes->rom->GetDiskNo()) KNet.QueueDisk((BYTE)Param);
+						} else if( !NetPlay.IsConnect() ) {
 							DiskCommand( Param );
-						} else if (!KNet.Connected()) {
+						} else {
 							netev.Event = EV_DISK_COMMAND;
 							netev.Param = Param;
 							NetEventQueue.push_back( netev );

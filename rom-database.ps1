@@ -1,17 +1,29 @@
-param([string]$InputFile, [string]$OutputFile)
+param([Parameter(Mandatory=$true)][string]$OutputFile)
 
 $ErrorActionPreference = 'Stop'
 $records = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([StringComparer]::Ordinal)
-$hash = ''
-foreach ($line in [IO.File]::ReadLines($InputFile, [Text.Encoding]::UTF8)) {
-    if ($line -match '^(?:cartridge|disk) sha256:([a-f0-9]{64})$') {
-        $hash = $Matches[1]
-    } elseif ($hash -and $line -match '^  name:(.+)$') {
-        if (!$records.ContainsKey($hash)) { $records.Add($hash, $Matches[1]) }
-        $hash = ''
+foreach ($system in 'nes', 'fds') {
+    $dat = New-Object System.Xml.XmlDocument
+    $dat.XmlResolver = $null
+    $dat.Load("$PSScriptRoot/dat/$system.dat")
+    $before = $records.Count
+    foreach ($rom in $dat.SelectNodes('/datafile/game/rom')) {
+        if (!$rom.GetAttribute('name').EndsWith(".$system", [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $title = $rom.ParentNode.GetAttribute('name')
+        # Headered NES SHA-256, or headerless disk SHA-1 padded to the same key width.
+        if ($system -eq 'fds') {
+            $hash = $rom.GetAttribute('sha1')
+            if ($hash -notmatch '^[a-f0-9]{40}$') { throw "Missing SHA-1 for $title" }
+            $hash = $hash.PadRight(64, '0')
+        } else {
+            $hash = $rom.GetAttribute('sha256')
+            if ($hash -notmatch '^[a-f0-9]{64}$') { throw "Missing SHA-256 for $title" }
+        }
+        $hash = $hash.ToLowerInvariant()
+        if (!$records.ContainsKey($hash)) { $records.Add($hash, $title) }
     }
+    if ($records.Count -eq $before) { throw "No ROM names found in $system.dat" }
 }
-if (!$records.Count) { throw 'No ROM names found in cheats.bml.' }
 $stream = [IO.File]::Create($OutputFile)
 $writer = New-Object IO.BinaryWriter($stream)
 try {

@@ -1582,7 +1582,7 @@ bool LoadReceivedRom(NES* nes, const KSetup& setup, std::string& path) {
 	if (!KCheckRom(image, setup.identity)) return false;
 	char name[69];
 	for (int i = 0; i < 32; ++i) sprintf(name + i * 2, "%02x", setup.identity[i]);
-	strcpy(name + 64, ".nes");
+	strcpy(name + 64, image[0] == 'F' ? ".fds" : ".nes");
 	std::string folder = CPathlib::MakePath(CApp::GetModulePath(), "received");
 	CreateDirectory(folder.c_str(), NULL);
 	path = folder + "\\" + name;
@@ -3314,7 +3314,7 @@ void	CMainFrame::OnUpdateMenu( HMENU hMenu, UINT uID )
 		case	ID_DISK_3A: case	ID_DISK_3B:
 			if( Nes ) {
 				INT no = Nes->GetDiskNo();
-				bEnable = bEmu && !(Nes->rom->GetMapperNo() != 20 || Nes->rom->IsNSF() || (!no || (uID-ID_DISK_EJECT)>no));
+				bEnable = bEmu && (!KNet.Connected() || KNet.Host()) && !(Nes->rom->GetMapperNo() != 20 || Nes->rom->IsNSF() || (!no || (uID-ID_DISK_EJECT)>no));
 			} else {
 				bEnable = bEmu;
 			}

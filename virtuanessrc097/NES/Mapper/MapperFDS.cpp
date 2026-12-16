@@ -16,6 +16,7 @@ void	Mapper020::Reset()
 	block_point = 0;
 	block_mode = 0;
 	RW_start = 0xFF;
+	RW_mode = disk_motor_mode = drive_reset = 0;
 	size_file_data = 0;
 	file_amount = 0;
 	point = 0;

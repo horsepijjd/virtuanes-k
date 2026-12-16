@@ -16,6 +16,7 @@
 #include "Pathlib.h"
 #include "NES/Nes.h"
 #include "NES/PAD.h"
+#include "NES/ROM.h"
 #include "NetPlay.h"
 #include "KailleraApi.h"
 #include "zlib.h"
@@ -79,7 +80,7 @@ const unsigned long fileTimeout = 45000;
 const unsigned long frameTimeout = 4000;
 const size_t romLimit = 8 * 1024 * 1024;
 const size_t stateLimit = 512 * 1024;
-const size_t saveLimit = 128 * 1024;
+const size_t saveLimit = 8 * 65500 + 32; // eight FDS sides plus BIOS digest
 const size_t chatLimit = 160;
 enum Packet { Hello = 1, Welcome, RomImage, Save, State, Input, Frame, Probe, Waiting, RomOffer, RomChoice,
               Watching, Joined, EncryptionPolicy, Transport };
@@ -88,7 +89,8 @@ enum { AllowRom = 1, AllowState = 2, CanFindRom = 4, ExtendedJoin = 8, WantsSpec
 enum { WelcomeState = 1, WelcomeBackBuffer = 2 };
 const size_t spectatorLimit = 8;
 const char version[] = "VNK3";
-const int kailleraBytes = 16;
+// One width for the entire multiplayer session, including cached padding.
+const int kailleraBytes = 5;
 
 struct KailleraApi {
     HMODULE library;
@@ -1215,7 +1217,7 @@ bool KNetwork::SendWelcome(const KAdmission& admission, int slot, bool running,
     const KConnection& socket = admission.connection;
     return SendPacket(socket, extended ? Joined : Welcome, welcome, setupTimeout, &cancel) &&
            SendPacket(socket, RomImage, admission.needsRom ? setup.rom : noRom, fileTimeout, &cancel) &&
-           SendPacket(socket, Save, save, setupTimeout, &cancel) &&
+           SendPacket(socket, Save, save, fileTimeout, &cancel) &&
            SendPacket(socket, State, state, fileTimeout, &cancel);
 }
 
@@ -1558,7 +1560,7 @@ void KNetwork::AdmitRunningPeer(NES* nes, const KBytes& state) {
     }
     KBytes snapshot, save;
     if (state.empty() && !KCaptureState(nes, snapshot)) return;
-    KCaptureSave(nes, save);
+    KCaptureSave(nes, save, setup.rom);
     if (!admission.spectator) names[slot] = admission.name;
     if (!SendWelcome(admission, slot, true, save, state.empty() ? snapshot : state)) {
         if (!admission.spectator) names[slot].erase();
@@ -1596,7 +1598,12 @@ bool KNetwork::ReadFrame(const KBytes& packet, KFrame& frame) {
     DWORD length = Get32(&packet[8]);
     if (length > stateLimit || length > packet.size() - 12 || (length && !setup.stateTransfer)) return false;
     frame.state.assign(packet.begin() + 12, packet.begin() + 12 + length);
-    for (size_t pos = 12 + length; pos < packet.size();) {
+    size_t pos = 12 + length;
+    if (setup.settings[4]) {
+        if (pos >= packet.size() || packet[pos] > 9) return false;
+        frame.disk = packet[pos++];
+    }
+    while (pos < packet.size()) {
         size_t chars = packet[pos++];
         if (chars > packet.size() - pos || frame.chat.size() == KMaxPlayers) return false;
         frame.chat.push_back(Clean(std::string(reinterpret_cast<const char*>(&packet[0] + pos), chars), 200));
@@ -1660,6 +1667,13 @@ bool KNetwork::SendFrame(KFrame& frame, const KBytes& state) {
     Put32(packet, frame.pads);
     Put32(packet, static_cast<DWORD>(state.size()));
     if (!state.empty()) Append(packet, &state[0], state.size());
+    if (setup.settings[4]) {
+        if (!diskCommands.empty()) {
+            frame.disk = diskCommands.front();
+            diskCommands.pop_front();
+        }
+        packet.push_back(frame.disk);
+    }
     for (size_t chat = 0; chat < frame.chat.size(); ++chat) {
         packet.push_back(static_cast<BYTE>(frame.chat[chat].size()));
         Append(packet, frame.chat[chat].data(), frame.chat[chat].size());
@@ -1679,6 +1693,11 @@ bool KNetwork::SendFrame(KFrame& frame, const KBytes& state) {
         }
     }
     return true;
+}
+
+void KNetwork::QueueDisk(BYTE command) {
+    if (Host() && setup.settings[4] && command <= 8 && diskCommands.size() < 16)
+        diskCommands.push_back(static_cast<BYTE>(command + 1));
 }
 
 bool KNetwork::Exchange(BYTE input, KFrame& frame, const KBytes& state, NES* nes) {
@@ -1950,10 +1969,12 @@ void KNetwork::Close() {
 bool KNetwork::Activate(NES* nes) {
     if (!nes || nes->HasEnabledCheats() || setup.settings[0] > 4 || setup.settings[1] > 4 || setup.settings[2] > 1 ||
         setup.settings[3] > 1 || setup.settings[4] > 1) return false;
+    if ((nes->rom->GetMapperNo() == 20) != (setup.settings[4] != 0)) return false;
+    if (setup.settings[4] && (setup.backBuffer || setup.stateTransfer || !setup.state.empty())) return false;
     if (!Host() && !setup.state.empty() && !KValidState(nes, setup.state)) return false;
     nes->SetNetSharedSave(!Host());
     nes->SetNetDeterministic(TRUE, setup.players);
-    if (!KApplySave(nes, setup.save)) {
+    if (!KApplySave(nes, setup)) {
         nes->SetNetSharedSave(FALSE);
         nes->SetNetDeterministic(FALSE);
         return false;
@@ -1963,13 +1984,14 @@ bool KNetwork::Activate(NES* nes) {
     nes->SetIrqType(setup.settings[1]);
     nes->SetFrameIRQmode(setup.settings[2]);
     nes->SetVideoMode(setup.settings[3]);
-    if (!KApplySave(nes, setup.save) || (!setup.state.empty() && !KApplyState(nes, setup.state))) {
+    if ((!setup.settings[4] && !KApplySave(nes, setup)) || (!setup.state.empty() && !KApplyState(nes, setup.state))) {
         nes->SetNetDeterministic(FALSE);
         return false;
     }
     if (!Host() || !setup.allowLateJoin) setup.rom.clear();
     setup.save.clear();
     setup.state.clear();
+    diskCommands.clear();
     submitted = sequence;
     if (!Spectating()) inputStart = sequence + setup.delay[self];
     if (listener != INVALID_SOCKET) {
@@ -2010,8 +2032,7 @@ bool KNetwork::Kaillera(HWND parent, const char* currentRom) {
         if (currentTitle.empty()) currentTitle = KKailleraTitle(currentRom);
         if (!currentTitle.empty()) kailleraGames[currentTitle] = currentRom;
     }
-    // Keep matchmaking compatible with existing Kaillera clients.
-    char appName[] = "VirtuaNES-K 0.97.1";
+    char appName[] = VIRTUANES_CAPTION;
     std::vector<char> games;
     for (std::map<std::string, std::string>::const_iterator it = kailleraGames.begin(); it != kailleraGames.end(); ++it) {
         const std::string& title = it->first;
@@ -2054,23 +2075,26 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
     }
     KNet.self = player - 1;
     KNet.setup.players = players;
-    KNet.setup.stateTransfer = Config.netplay.bKailleraState;
+    KNet.setup.stateTransfer = !KNet.setup.settings[4] && Config.netplay.bKailleraState;
     KAtomicSet(&KNet.dropped, 0);
     if (players == 1) {
-        KCaptureSave(KNet.kailleraNes, KNet.setup.save);
+        KCaptureSave(KNet.kailleraNes, KNet.setup.save, KNet.setup.rom);
     }
     KBytes startup;
     if (players > 1 && KNet.Host()) {
         Append(startup, KNet.setup.identity, 32);
         Append(startup, KNet.setup.settings, 5);
         startup.push_back(KNet.setup.stateTransfer ? 1 : 0);
-        KCaptureSave(KNet.kailleraNes, KNet.setup.save);
+        KCaptureSave(KNet.kailleraNes, KNet.setup.save, KNet.setup.rom);
         Append(startup, KNet.setup.save.empty() ? NULL : &KNet.setup.save[0], KNet.setup.save.size());
     }
     bool completed = players > 1 && KNet.KailleraTransfer(startup, 1, saveLimit + 38);
     bool compatible = completed && startup.size() >= 38 && !memcmp(&startup[0], KNet.setup.identity, 32);
+    if (compatible && KNet.setup.settings[4]) {
+        compatible = startup.size() > 38 && KDiskSaveMatches(KNet.kailleraNes, &startup[38], startup.size() - 38);
+    }
     bool agreed = false;
-    bool allowState = Config.netplay.bKailleraState != FALSE;
+    bool allowState = KNet.setup.stateTransfer;
     DWORD started = GetTickCount();
     while (completed && !KNet.dropped && GetTickCount() - started < setupTimeout) {
         BYTE frame[kailleraBytes * 8];
@@ -2082,6 +2106,10 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
         if (bytes < 0) break;
         if (!bytes || frame[0] != 0x92) continue;
         if (bytes != players * kailleraBytes) break;
+        // A peer with a longer delay may still be sending drain padding.
+        int ready = 0;
+        while (ready < players && frame[ready * kailleraBytes] == 0x92) ++ready;
+        if (ready != players) continue;
         agreed = true;
         for (int i = 0; i < players; ++i) {
             const BYTE* peer = frame + i * kailleraBytes;
@@ -2099,7 +2127,7 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
         !SendMessage(KNet.kailleraParent, WM_KNET_KAILLERA_START, 0, 0)) {
         SendMessage(KNet.kailleraParent, WM_KNET_KAILLERA_RESUME, 0, 0);
         api.end();
-        MessageBox(KNet.kailleraParent, "Could not synchronize the Kaillera game. Match the ROM and VirtuaNES-K version.",
+        MessageBox(KNet.kailleraParent, "Could not synchronize the Kaillera game. Match the ROM, FDS BIOS and VirtuaNES-K version.",
                    "VirtuaNES-K", MB_OK | MB_ICONERROR);
         return 1;
     }
@@ -2124,47 +2152,70 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
 }
 
 bool KNetwork::KailleraTransfer(KBytes& data, unsigned kind, size_t limit) {
-    const size_t chunk = kailleraBytes - 6;
+    const size_t packedLimit = limit + limit / 100 + 20;
     KBytes packed;
     if (Host()) {
         if (data.empty() || data.size() > limit) return false;
-        unsigned long compressed = static_cast<unsigned long>(data.size() + data.size() / 100 + 16);
-        packed.resize(compressed + 4);
+        Put32(packed, static_cast<DWORD>(data.size()));
+        unsigned long compressed = static_cast<unsigned long>(packedLimit - 4);
+        packed.resize(packedLimit);
         if (compress(&packed[4], &compressed, &data[0], static_cast<unsigned long>(data.size())) != Z_OK) return false;
         packed.resize(compressed + 4);
-        for (int i = 0; i < 4; ++i) packed[i] = static_cast<BYTE>(data.size() >> (i * 8));
     }
+
+    // n02 v0.18 can replay the first value for its first 60 calls. Use
+    // identical zeros on every peer so no part of the startup record is lost.
+    BYTE frame[kailleraBytes * 8];
+    if (kind == 1) {
+        for (int warm = 0; warm < 60; ++warm) {
+            memset(frame, 0, sizeof(frame));
+            if (cancel || dropped || api.play(frame, kailleraBytes) < 0) return false;
+        }
+    }
+
+    // Send the packed length once, then five raw bytes per call, without
+    // frame pacing. A buffering return still queues our outgoing value.
+    // Drain with zeros until the last host value comes back in lockstep.
+    const BYTE begin = static_cast<BYTE>(0xe0 + kind);
+    bool announced = false;
+    size_t sent = 0, expected = 0;
     KBytes received;
-    const DWORD started = GetTickCount();
-    for (DWORD sent = 0; !dropped && !cancel && GetTickCount() - started < 90000; ++sent) {
-        BYTE frame[kailleraBytes * 8];
+    DWORD progress = GetTickCount();
+    while (!dropped && !cancel && GetTickCount() - progress < 90000) {
         memset(frame, 0, sizeof(frame));
-        if (Host()) {
-            size_t offset = sent * chunk;
-            size_t length = offset < packed.size() ? packed.size() - offset : 0;
-            if (length > chunk) length = chunk;
-            frame[0] = static_cast<BYTE>(0xe0 + kind);
-            frame[1] = static_cast<BYTE>(length);
-            DWORD index = length ? sent : static_cast<DWORD>((packed.size() + chunk - 1) / chunk);
-            for (int i = 0; i < 4; ++i) frame[i + 2] = static_cast<BYTE>(index >> (i * 8));
-            if (length) memcpy(frame + 6, &packed[offset], length);
+        if (Host() && !announced) {
+            frame[0] = begin;
+            for (int i = 0; i < 4; ++i) frame[i + 1] = static_cast<BYTE>(packed.size() >> (8 * i));
+            announced = true;
+        } else if (sent < packed.size()) {
+            size_t length = packed.size() - sent;
+            if (length > kailleraBytes) length = kailleraBytes;
+            memcpy(frame, &packed[sent], length);
+            sent += length;
         }
         int bytes = api.play(frame, kailleraBytes);
         if (bytes < 0) return false;
-        if (!bytes || frame[0] != 0xe0 + kind) continue;
-        if (bytes != setup.players * kailleraBytes || frame[1] > chunk ||
-            Get32(frame + 2) != (received.size() + chunk - 1) / chunk) return false;
-        if (frame[1]) {
-            Append(received, frame + 6, frame[1]);
-            if (received.size() > limit + limit / 100 + 20) return false;
+        if (!bytes) continue;
+        if (bytes != setup.players * kailleraBytes) return false;
+        if (!expected) {
+            if (frame[0] != begin) continue;
+            expected = Get32(frame + 1);
+            if (expected <= 4 || expected > packedLimit) return false;
+            received.reserve(expected);
         } else {
-            if (received.size() <= 4) return false;
-            unsigned long size = Get32(&received[0]);
-            if (!size || size > limit) return false;
-            data.resize(size);
-            return uncompress(&data[0], &size, &received[4], static_cast<unsigned long>(received.size() - 4)) == Z_OK &&
-                   size == data.size();
+            // Even identical cached values represent separate chunks.
+            size_t length = expected - received.size();
+            if (length > kailleraBytes) length = kailleraBytes;
+            Append(received, frame, length);
+            if (received.size() == expected) {
+                unsigned long size = Get32(&received[0]);
+                if (!size || size > limit) return false;
+                data.resize(size);
+                return uncompress(&data[0], &size, &received[4], static_cast<unsigned long>(expected - 4)) == Z_OK &&
+                       size == data.size();
+            }
         }
+        progress = GetTickCount();
     }
     return false;
 }
@@ -2201,6 +2252,10 @@ bool KNetwork::ExchangeKaillera(BYTE input, KFrame& frame, const KBytes& state) 
     if (setup.players == 1) {
         BYTE solo[kailleraBytes * 8] = { input };
         if (cancel || api.play(solo, 1) < 0 || dropped) return false;
+        if (!diskCommands.empty()) {
+            frame.disk = diskCommands.front();
+            diskCommands.pop_front();
+        }
         frame.pads = input;
         if (setup.stateTransfer) frame.state = state;
         return true;
@@ -2215,15 +2270,22 @@ bool KNetwork::ExchangeKaillera(BYTE input, KFrame& frame, const KBytes& state) 
         block[0] = 0x91;
         block[1] = input;
         block[2] = announce;
+        if (!diskCommands.empty()) {
+            block[3] = diskCommands.front();
+            diskCommands.pop_front();
+        }
         announce = false;
         int count = api.play(block, kailleraBytes);
         if (count < 0) return false;
         if (!count || block[0] != 0x91) continue;
         if (count != setup.players * kailleraBytes) return false;
         for (int i = 0; i < setup.players; ++i) {
+            // During a transition the host can resume before a guest.
+            if (block[i * kailleraBytes] == 0 || block[i * kailleraBytes] == 0x92) continue;
             if (block[i * kailleraBytes] != 0x91) return false;
             frame.pads |= static_cast<DWORD>(block[i * kailleraBytes + 1]) << (8 * i);
         }
+        frame.disk = block[3];
         if (block[2]) {
             if (!setup.stateTransfer || !KailleraTransfer(setup.state, 2, stateLimit)) return false;
             frame.state.swap(setup.state);

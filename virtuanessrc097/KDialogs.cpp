@@ -174,13 +174,13 @@ bool ChooseHostRom(HWND window, KSetup& setup) {
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = window;
     picker.lpstrTitle = "Choose a ROM to host";
-    picker.lpstrFilter = "NES ROMs and archives\0*.nes;*.zip;*.lzh;*.rar;*.cab\0All files\0*.*\0";
+    picker.lpstrFilter = "NES ROMs and archives\0*.nes;*.fds;*.zip;*.lzh;*.rar;*.cab\0All files\0*.*\0";
     picker.lpstrFile = path;
     picker.nMaxFile = sizeof(path);
     picker.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_HIDEREADONLY | OFN_NOCHANGEDIR;
     if (!GetOpenFileName(&picker)) return false;
     if (!KReadRomImage(path, setup)) {
-        SetItemText(window, IDC_K_STATUS, "Select a supported NES ROM.");
+        SetItemText(window, IDC_K_STATUS, "Select a supported NES or FDS ROM.");
         return false;
     }
     setup.localRom = path;
@@ -293,10 +293,10 @@ void Start(HWND window, Dialog& dialog) {
         if (!ChooseHostRom(window, setup)) return;
     } else if (setup.host) {
         if (!KReadRom(dialog.nes, setup)) {
-            SetItemText(window, IDC_K_STATUS, "Open a supported NES ROM before hosting.");
+            SetItemText(window, IDC_K_STATUS, "Open a supported NES or FDS ROM before hosting.");
             return;
         }
-        KCaptureSave(dialog.nes, setup.save);
+        KCaptureSave(dialog.nes, setup.save, setup.rom);
         if (setup.stateTransfer && Checked(window, IDC_K_LOADSTATE) && !KCaptureState(dialog.nes, setup.state)) {
             SetItemText(window, IDC_K_STATUS, "Could not capture the current state.");
             return;
@@ -337,7 +337,7 @@ void StartWaitingGame(HWND window, Dialog& dialog) {
             NES rom(setup.localRom.c_str(), TRUE);
             ready = KReadRom(&rom, prepared) && !rom.HasEnabledCheats() &&
                     !memcmp(setup.identity, prepared.identity, sizeof(setup.identity));
-            if (ready) KCaptureSave(&rom, prepared.save);
+            if (ready) KCaptureSave(&rom, prepared.save, prepared.rom);
         } catch (...) {}
         if (!ready) {
             MessageBox(window, "Could not start the selected ROM. Check that the file has not changed and cheats are off.",

@@ -1,4 +1,4 @@
-# VirtuaNES-K 0.97.1a
+# VirtuaNES-K 0.97.2
 
 VirtuaNES-K extends VirtuaNES 0.97 with netplay for up to four players, Kaillera, automatic movies, and chat. Windows builds target Visual C++ 6.0 x86, modern MSVC x86, and modern MSVC x64. Each Windows ZIP includes `English.vlp` and the matching `kailleraclient.dll` beside the executable. Use a separate directory for each player when running multiple copies on one PC.
 
@@ -70,9 +70,17 @@ Check **TLS directory** for secure publication and browsing. Enter `directory.ex
 
 The directory verifies the advertised TCP or UDP game port by checking a reply from the host. Forward that port using the game's selected protocol for Internet hosting behind a router. Run `register-links.ps1 -ClientExe PATH` to open ZBattle II's `virtuanes://` links in the emulator. A UDP game link includes `?transport=udp` and preselects UDP. Hosting by direct address remains available with **List my game** cleared.
 
+## Famicom Disk System netplay
+
+For Kaillera or direct netplay, put a matching `DISKSYS.ROM` BIOS beside each executable. The BIOS stays local. Raw and headered `.fds` images with the same disk sides match. Each side must be 65,500 bytes, with up to eight sides per image.
+
+The session starts from reset with the host's saved disk changes. Only the host controls eject and side selection. Guests use the shared disk in memory and keep their own `.dsv` files. FDS games use input delay and disable synchronized state loads, Back Buffer and late joining.
+
 ## Kaillera and movies
 
-Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The scanner includes iNES and NES 2.0 cartridges that use the original iNES mapper and ROM size fields. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. A SHA-256 match in the compiled `cheats.bml` table supplies the game name. Otherwise, the list uses the filename followed by `[CRC32]`.
+Choose **File → Kaillera** or press **Ctrl+K** to open the client. It uses the same ROM catalog as direct netplay. The catalog refreshes the configured ROM folder and its subfolders, stores metadata in `rom-list.cache`, and rescans new or changed ROMs. Removed files disappear on the next refresh. The scanner includes iNES and NES 2.0 cartridges that use the original iNES mapper and ROM size fields. The default folder is `roms` beside the emulator. To host a ROM from another folder, open it first. Kaillera hashes that image and makes it available for the current client session. Selecting a game in Kaillera opens the corresponding local ROM. The catalog matches the SHA-256 of the cartridge including its NES header against the No-Intro headered NES DAT. Otherwise, the list uses the filename followed by `[CRC32]`.
+
+Use VirtuaNES-K 0.97.2 on every peer. Multiplayer uses five bytes per player throughout a session. After 60 zero values to clear the client startup cache, the host sends the packed length followed by five bytes per exchange. Transfers run without waiting for emulated frames. Earlier Kaillera sessions are incompatible.
 
 Kaillera synchronizes the first player's battery save at multiplayer startup and allows the first player to load a synchronized save state during play. A one-player game uses the local save and controller. Set `KailleraTransferState=0` in the `[Netplay]` section of `VirtuaNES.ini` to decline state transfer. All players need a compatible VirtuaNES-K build and matching ROM data.
 
@@ -103,8 +111,8 @@ git submodule update --init third_party/wolfssl third_party/zlib third_party/cur
 
 The **Update wolfSSL** GitHub Actions workflow checks the latest stable release daily, builds it for x86 and x64, and advances the submodule pin after both builds pass. wolfSSL 5.9.4 uses GPLv3-or-later. VirtuaNES's original source notice specifies GPLv2, so the linked build is opt-in for local use pending a compatible redistribution license. [wolfSSL licensing](https://github.com/wolfSSL/wolfssl/blob/v5.9.4-stable/LICENSING) · [GNU license compatibility](https://www.gnu.org/licenses/gpl-faq.html#v2v3Compatibility)
 
-The Windows test uses a generated cartridge and saves screenshots of the running test windows. `-BrowserExe` accepts a Chromium-based browser executable for capturing the web and JSON listings. `-KailleraFixture` accepts a test DLL compiled from `tests/kaillera-fixture.cpp` with the guest build's architecture. The fixture exercises one- through four-player Kaillera sessions locally. `-KailleraBrowser` opens the installed Kaillera DLL. `-OriginalVirtuaNES` accepts a directory containing the stock VirtuaNES 0.97 executable and English language plug-in to test VMV playback against the original emulator.
+The Windows test uses a generated cartridge and saves screenshots of the running test windows. `-BrowserExe` accepts a Chromium-based browser executable for capturing the web and JSON listings. `-KailleraFixture` accepts a test DLL compiled from `tests/kaillera-fixture.cpp` with the guest build's architecture. Use `-KailleraOnly -KailleraFixture <dll>` for one through four players, delayed replies, the ROM cache and FDS disk changes. Use `-DiskOnly` for two local FDS peers with distinct saves over TCP, or add `-UdpNetplay` for UDP. The disk tests generate a small BIOS loop and blank disk sides in the test folder. `-KailleraBrowser` opens the installed Kaillera DLL. `-OriginalVirtuaNES` accepts a directory containing the stock VirtuaNES 0.97 executable and English language plug-in to test VMV playback against the original emulator.
 
-VirtuaNES is by Norix. See `COPYING.txt` or `virtuanessrc097/Doc/Copying.txt` for its GPL license. The catalog extracted from `cheats.bml` includes ROM hashes and titles used for game identification.
+VirtuaNES is by Norix. See `COPYING.txt` or `virtuanessrc097/Doc/Copying.txt` for its GPL license. The build compiles the bundled [No-Intro](https://datomatic.no-intro.org/) NES (Headered) and Family Computer Disk System DATs from `dat/nes.dat` and `dat/fds.dat`. The launcher matches FDS titles by SHA-1 of the disk sides without the optional 16-byte header.
 
 The bundled plug-in is from the VirtuaNES 0.97 English release. The bundled Kaillera client is Open Kaillera n02 JUCE v0.18. [VirtuaNES 0.97](https://www.zophar.net/nes/virtuanes.html) · [Open Kaillera n02 JUCE v0.18](https://www.emu-france.com/news/78293-outil-open-kaillera-v0r6-2023-03-16-v0r7-p2p-2022-12-12-v0r8-juce-v0-18/)

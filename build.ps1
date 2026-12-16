@@ -21,7 +21,7 @@ $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 if ($WolfSSL -and $Toolchain -eq 'vc6') { throw 'wolfSSL builds require the x86 or x64 toolchain.' }
 $objects = Join-Path $output $(if ($WolfSSL) { 'obj-wolfssl' } else { 'obj' })
 New-Item -ItemType Directory -Force -Path $objects | Out-Null
-& "$PSScriptRoot/rom-database.ps1" -InputFile "$PSScriptRoot/cheats.bml" -OutputFile "$objects/rom-names.bin"
+& "$PSScriptRoot/rom-database.ps1" -OutputFile "$objects/rom-names.bin"
 
 $compiler = if ($Toolchain -eq 'vc6') { $VC6 } else { $VS2019 }
 $compiler = (Resolve-Path -LiteralPath $compiler).Path
@@ -146,7 +146,7 @@ foreach ($file in $sources) {
     if (!$Incremental -or !$existing -or $existing.LastWriteTimeUtc -lt $lastHeader -or
         ($WolfSSL -and $file -in '.\KNet.cpp','.\KEntropy.c','.\KCa.c') -or
         $existing.LastWriteTimeUtc -lt (Get-Item -LiteralPath "$source/$file").LastWriteTimeUtc -or
-        $file -match '\\(Mapper|APU|PAD|ROM|DirectDraw)\.cpp$') {
+        $file -match '\\(Mapper|MapperFactory|APU|PAD|ROM|DirectDraw)\.cpp$') {
         $commands += "cl /nologo /c /O2 /MT $compileFlags /DWIN32 /D_WINDOWS /D_WIN32_WINNT=$windowsVersion /DNDEBUG /D_MBCS /FI KCompat.h $includeFlags$wolfInclude /Fo`"$obj`" `"$file`""
         $commands += 'if errorlevel 1 set compileFailed=1'
     }
