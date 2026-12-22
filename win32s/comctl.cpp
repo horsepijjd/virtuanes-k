@@ -23,6 +23,8 @@
 #define for if (0) {} else for
 #endif
 
+extern "C" void W32sTrace(const char*, ...);
+
 namespace {
 
 HINSTANCE Module() { return GetModuleHandle(NULL); }
@@ -1748,19 +1750,21 @@ LRESULT CALLBACK StatusProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 	return DefWindowProc(w, msg, wp, lp);
 }
 
-void Register(const char* name, WNDPROC proc, UINT style, HBRUSH background)
+void Register(const char* name, WNDPROC proc, UINT style, HBRUSH background, HINSTANCE instance = NULL)
 {
 	WNDCLASSA wc;
-	if (GetClassInfoA(Module(), name, &wc)) return;
+	if (!instance) instance = Module();
+	if (GetClassInfoA(instance, name, &wc)) return;
 	ZeroMemory(&wc, sizeof(wc));
-	wc.style = style | CS_GLOBALCLASS;
+	wc.style = style | (instance == Module() ? CS_GLOBALCLASS : 0);
 	wc.lpfnWndProc = proc;
 	wc.cbWndExtra = sizeof(void*);
-	wc.hInstance = Module();
+	wc.hInstance = instance;
 	wc.hCursor = LoadCursor(NULL, IDC_ARROW);
 	wc.hbrBackground = background;
 	wc.lpszClassName = name;
-	RegisterClassA(&wc);
+	ATOM atom = RegisterClassA(&wc);
+	W32sTrace("RegisterClass %s: %u (error %lu, instance %08lX)", name, atom, atom ? 0 : GetLastError(), (DWORD)wc.hInstance);
 }
 
 }
@@ -1779,6 +1783,19 @@ void WINAPI W32s_InitCommonControls(void)
 	Register("W32sUpDown", UpDownProc, 0, NULL);
 	Register("W32sTab", TabProc, 0, NULL);
 	Register("W32sStatus", StatusProc, 0, NULL);
+}
+
+// Win32s: a dialog template in another module (English.vlp) did not find the global classes, so they are also registered for that module.
+void W32sRegisterControlsFor(HINSTANCE instance)
+{
+	if (!instance || instance == Module()) return;
+	Register("W32sListView", ListViewProc, CS_DBLCLKS, NULL, instance);
+	Register("W32sHeader", HeaderProc, 0, NULL, instance);
+	Register("W32sTrackbar", TrackbarProc, 0, NULL, instance);
+	Register("W32sProgress", ProgressProc, 0, NULL, instance);
+	Register("W32sUpDown", UpDownProc, 0, NULL, instance);
+	Register("W32sTab", TabProc, 0, NULL, instance);
+	Register("W32sStatus", StatusProc, 0, NULL, instance);
 }
 
 HWND WINAPI W32s_CreateStatusWindowA(LONG style, LPCSTR text, HWND parent, UINT id)
