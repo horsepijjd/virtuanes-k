@@ -10,7 +10,7 @@ so adapt the paths before using them elsewhere.
 | Windows for Workgroups 3.11 + Win32s 1.25a | DOSBox-X 2026.10.01 (QEMU for netplay) (`machine=svga_s3`, dynamic core), C: a disk image, D: a host folder | VBESVGA.DRV, 640x480 at 8/15/16/24/32 bpp, 320x240 at 8/16 bpp | none (DOSBox-X's NE2000 is not recognized by WfW) | Sound Blaster 16 |
 | Windows NT 3.1 | QEMU 11.2, `-cpu pentium -m 64` | 800x600x65536 | NE2000, TCP/IP, host 10.0.2.2 | Sound Blaster 1.x |
 | Windows 95 RTM | QEMU 11.2, `-icount shift=4` | 640x480 | NE2000, TCP/IP | Sound Blaster 16 |
-| OS/2 Warp 4.52 WinOS/2 + Win32s 1.25a | QEMU (patched for OS/2) | SNAP 800x600x65536 | PCnet, TCP/IP | see below |
+| OS/2 Warp 4.52 WinOS/2 + Win32s 1.25a | QEMU (patched for OS/2) | SNAP 800x600x65536 | PCnet, TCP/IP | Sound Blaster 16 (WinOS/2 Sound Blaster 1.5 driver) |
 
 ## Guest automation
 
@@ -33,10 +33,10 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
 
 | Test | WfW 3.11 | NT 3.1 | Windows 95 | WinOS/2 |
 | --- | --- | --- | --- | --- |
-| Starts, plays Super Mario Bros. | yes | yes | yes | see below |
-| Sound (WAV capture or audible) | yes | yes (94 k samples above 500 in 57 s) | yes (1.08 M samples above 500 in 60 s) | see below |
-| Every settings dialog, cheat dialogs, launcher, ROM info, about, netplay | yes | yes (settings, joystick axis, palette, cheat dialogs, netplay) | yes (Graphics, Netplay) | see below |
-| Fullscreen in and out mid-game | yes (4 switches) | yes | yes | see below |
+| Starts, plays Super Mario Bros. | yes | yes | yes | yes (WinOS/2 full screen) |
+| Sound (WAV capture or audible) | yes | yes (94 k samples above 500 in 57 s) | yes (1.08 M samples above 500 in 60 s) | yes (about 21 s of audio, peak 14800) |
+| Every settings dialog, cheat dialogs, launcher, ROM info, about, netplay | yes | yes (settings, joystick axis, palette, cheat dialogs, netplay) | yes (Graphics, Netplay) | yes (Graphics, Sound, Controller, Kaillera) |
+| Fullscreen in and out mid-game | yes (4 switches) | yes | yes | yes |
 | "Switch to fullscreen on ROM load" | yes | | | |
 | 256 colors windowed and fullscreen | yes | | | |
 | 15/16/24/32 bpp | yes | 16 bpp | 16 bpp | 16 bpp |
@@ -44,7 +44,7 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
 | Small GUI (Option > Small GUI) | yes (320x240 and 640x480) | | | |
 | WinG installed / not installed | yes / yes | | | |
 | Joystick (IBMJOY.DRV) | detected and read, see below | | | |
-| Built-in netplay against the host | yes (TCP, under QEMU: NE2000 + TCP/IP-32) | yes (TCP and UDP) | yes (TCP) | see below |
+| Built-in netplay against the host | yes (TCP, under QEMU: NE2000 + TCP/IP-32) | yes (TCP and UDP) | yes (TCP) | yes (TCP) |
 
 Notes:
 
@@ -62,3 +62,4 @@ Notes:
 - **Windows 95 RTM:** its SHELL32 does not export `StrStrIA`/`StrCmpNIA` (NT 3.1 and Win32s do), so
   the program failed to load until the runtime replaced them.
 - **UDP netplay:** the UDP session id needs random bytes. NT 3.1 and Win32s have no CryptoAPI, QEMU's Pentium has no RDRAND, and the Win32s build has no wolfSSL, so the id failed and UDP joins hung. `KEntropy.c` now falls back to timer jitter and system state on the Win32s build. That is enough to tell sessions apart, but it is not key material, and this build has no encryption anyway.
+- **WinOS/2:** Win32s under WinOS/2 does not zero `.bss` (the uninitialized tail of `.data`) and does not grow the stack past the committed size. Static variables started with garbage (a black window), and the start-up stack probe crashed. vc6-win32s-runtime's `set-pe-version.ps1` now stores `.bss` as zeros and commits the whole 1 MB stack, so the normal build output runs in WinOS/2. WinOS/2 needs its own Sound Blaster 1.5 driver for sound (`vm\os2\README.md`), and only one WinOS/2 session can own the sound device.
