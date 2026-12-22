@@ -23,3 +23,6 @@ desktop.ini
 *.nes
 *.fds
 *.srm
+
+# The Win32s Kaillera client is developed in its own repository (kailleraclient-w32s).
+win32s/kaillera/
