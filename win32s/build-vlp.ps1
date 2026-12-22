@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory = $true)][string]$Source,
     [Parameter(Mandatory = $true)][string]$Output,
     [Parameter(Mandatory = $true)][string]$Objects,
-    [string]$VC6 = 'C:\MSVC600\VC98\Bin\VCVARS32.BAT'
+    [string]$VC6 = 'C:\MSVC600\VC98\Bin\VCVARS32.BAT',
+    [Parameter(Mandatory = $true)][string]$Runtime
 )
 $ErrorActionPreference = 'Stop'
 $res = Join-Path $Objects 'English.res'
@@ -17,6 +18,6 @@ $ErrorActionPreference = 'Continue'
 & cmd.exe /d /c "$cmd 2>&1" | ForEach-Object { "$_" } | Write-Host
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE) { throw 'vlp link failed' }
-& "$PSScriptRoot/set-pe-version.ps1" -Path $Output
-& "$PSScriptRoot/check-imports.ps1" -Path $Output
+& "$Runtime/tools/set-pe-version.ps1" -Path $Output
+& "$Runtime/tools/check-imports.ps1" -Path $Output
 

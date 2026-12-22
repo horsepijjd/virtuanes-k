@@ -365,6 +365,17 @@ public:
 		if (dw <= 0 || dh <= 0) return;
 		HDC dc = ::GetDC(window);
 		HPALETTE pal = palette ? palette->gdi : g_palette, oldPal = NULL;
+		{
+			static DWORD lastTrace;
+			if (s->bits == 8 && GetTickCount() - lastTrace > 2000) {
+				lastTrace = GetTickCount();
+				PALETTEENTRY e[2] = { 0 };
+				if (pal) GetPaletteEntries(pal, 0x50, 2, e);
+				W32sTrace("present: palette %08lX (%s), entries 50h %02X%02X%02X/%02X, 51h %02X%02X%02X, display palette %d",
+				          (DWORD)pal, palette ? "surface" : "window", e[0].peRed, e[0].peGreen, e[0].peBlue, e[0].peFlags,
+				          e[1].peRed, e[1].peGreen, e[1].peBlue, g_paletteDisplay ? 1 : 0);
+			}
+		}
 		if (s->bits == 8 && pal) {
 			oldPal = SelectPalette(dc, pal, FALSE);
 			RealizePalette(dc);
