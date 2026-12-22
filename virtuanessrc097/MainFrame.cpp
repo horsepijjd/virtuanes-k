@@ -306,14 +306,17 @@ WNDMSG	CMainFrame::OnCreate( WNDMSGPARAM )
 	DirectDraw.SetSystemMemory( Config.graphics.bSystemMemory );
 	DirectDraw.SetUseHEL      ( Config.graphics.bUseHEL );
 
+	W32S_TRACE(("OnCreate: DirectDraw"));
 	if( !DirectDraw.InitialDDraw( m_hWnd ) ) {
 		hResult = -1L;
 		return	TRUE;
 	}
+	W32S_TRACE(("OnCreate: sound"));
 	if( !DirectSound.InitialDSound( m_hWnd ) ) {
 		hResult = -1L;
 		return	TRUE;
 	}
+	W32S_TRACE(("OnCreate: input"));
 	if( !DirectInput.InitialDInput( m_hWnd, CApp::GetInstance() ) ) {
 		hResult = -1L;
 		return	TRUE;
@@ -333,6 +336,7 @@ WNDMSG	CMainFrame::OnCreate( WNDMSGPARAM )
 	DirectDraw.SetGraphicsFilter( Config.graphics.nGraphicsFilter );
 
 	// DirectDrawサーフェスの構築
+	W32S_TRACE(("OnCreate: surfaces"));
 	if( !DirectDraw.InitialSurface( FALSE ) ) {
 		hResult = -1L;
 		return	TRUE;

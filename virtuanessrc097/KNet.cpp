@@ -2014,6 +2014,10 @@ bool KNetwork::Kaillera(HWND parent, const char* currentRom) {
     Close();
     const std::string path = CPathlib::MakePath(CApp::GetModulePath(), "kailleraclient.dll");
     api.library = LoadLibrary(path.c_str());
+#ifdef VNK_W32S
+    // 8.3 file systems (Windows 3.1, Windows NT 3.1 FAT): KAILLERA.DLL.
+    if (!api.library) api.library = LoadLibrary(CPathlib::MakePath(CApp::GetModulePath(), VNK_KAILLERA_SHORT).c_str());
+#endif
     if (!api.library) return false;
     api.init = reinterpret_cast<int (WINAPI*)()>(Export("kailleraInit", 0));
     api.shutdown = reinterpret_cast<int (WINAPI*)()>(Export("kailleraShutdown", 0));

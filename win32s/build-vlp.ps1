@@ -12,7 +12,7 @@ $res = Join-Path $Objects 'English.res'
 if ($LASTEXITCODE) { throw 'w32sres failed' }
 $obj = Join-Path $Objects 'vlp.obj'
 $src = Join-Path $PSScriptRoot 'vlp.c'
-$cmd = "call `"$VC6`" >nul && cl /nologo /c /O1 /Fo`"$obj`" `"$src`" && link /nologo /dll /noentry /fixed:no /machine:i386 /nodefaultlib /out:`"$Output`" `"$obj`" `"$res`" kernel32.lib"
+$cmd = "call `"$VC6`" >nul && cl /nologo /c /O1 /Fo`"$obj`" `"$src`" && link /nologo /dll /noentry /fixed:no /opt:nowin98 /machine:i386 /nodefaultlib /out:`"$Output`" `"$obj`" `"$res`" kernel32.lib"
 $ErrorActionPreference = 'Continue'
 & cmd.exe /d /c "$cmd 2>&1" | ForEach-Object { "$_" } | Write-Host
 $ErrorActionPreference = 'Stop'

@@ -89,11 +89,12 @@ $commands += 'if errorlevel 1 exit /b 1'
 $commands += "`"$tool`" res `"$rawRes`" `"$res`""
 $commands += 'if errorlevel 1 exit /b 1'
 
-$exe = Join-Path $output 'VirtuaNES-K.exe'
+# 8.3 name: Windows 3.1 and Windows NT 3.1 (FAT) have no long file names.
+$exe = Join-Path $output 'VNESK.EXE'
 $response = Join-Path $objects 'link.rsp'
 $debugLink = if ($Debug) { '/debug /debugtype:coff' } else { '' }
 $libs = "`"$zlibLib`" `"$shims`" kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib winmm.lib wsock32.lib version.lib"
-@("/nologo /subsystem:windows /fixed:no /machine:i386 /map:`"$output/VirtuaNES-K.map`" $debugLink /out:`"$exe`"", $objectPaths, ('"' + $res + '"'), $libs) |
+@("/nologo /subsystem:windows /fixed:no /opt:nowin98 /entry:W32sEntry /machine:i386 /map:`"$output/VNESK.MAP`" $debugLink /out:`"$exe`"", $objectPaths, ('"' + $res + '"'), $libs) |
     Set-Content -Encoding Ascii -LiteralPath $response
 $commands += "link @`"$response`""
 $commands += 'if errorlevel 1 exit /b 1'

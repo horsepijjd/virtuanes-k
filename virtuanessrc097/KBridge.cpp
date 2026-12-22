@@ -508,7 +508,7 @@ void ResetQueues() {
 }
 
 std::string ProfileFile() {
-    return std::string(CApp::GetModulePath()) + "VirtuaNES.ini";
+    return std::string(CApp::GetModulePath()) + VNK_INI_FILE;
 }
 
 std::string Profile(const char* file, const char* key, const char* fallback = "") {

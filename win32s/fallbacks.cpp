@@ -7,6 +7,8 @@
 
 extern "C" {
 
+void W32sTrace(const char* format, ...);
+
 // Called by the generated stubs at the first call of a "dyn" import: stores the real function,
 // or the replacement/failure stub, in the import slot and returns it.
 FARPROC WINAPI W32sResolve(FARPROC* slot, FARPROC missing, const char* dll, const char* name)
@@ -19,7 +21,12 @@ FARPROC WINAPI W32sResolve(FARPROC* slot, FARPROC missing, const char* dll, cons
 		SetErrorMode(previous);
 	}
 	FARPROC found = module ? GetProcAddress(module, name) : NULL;
+	// Win32s 1.25a exports the Windows 95 USER32 additions (RegisterClassExA, SetScrollInfo, DrawEdge,
+	// GetSysColorBrush ...) as stubs that fail: always use the replacements there.
+	DWORD version = GetVersion();
+	if ((version & 0x80000000) && LOBYTE(LOWORD(version)) < 4 && !lstrcmpiA(dll, "USER32.DLL")) found = NULL;
 	*slot = found ? found : missing;
+	W32sTrace("import %s!%s: %s", dll, name, found ? "found" : "replacement");
 	return *slot;
 }
 
@@ -43,6 +50,15 @@ BOOL WINAPI W32s_GetVersionExA(LPOSVERSIONINFOA info)
 	info->dwBuildNumber = HIWORD(version) & 0x7FFF;
 	info->dwPlatformId = !(version & 0x80000000) ? VER_PLATFORM_WIN32_NT :
 		info->dwMajorVersion >= 4 ? VER_PLATFORM_WIN32_WINDOWS : VER_PLATFORM_WIN32s;
+	if (info->dwPlatformId == VER_PLATFORM_WIN32s) {
+		// The Visual C++ 6.0 C runtime's heap (__heap_select in heapinit.c) reserves address space
+		// without committing it, which Win32s cannot do: the program would end at startup. Its only
+		// way to the plain system heap is "Windows NT 5.0 or later". The only GetVersionEx caller
+		// is the C runtime; the program tells Win32s apart with GetVersion().
+		info->dwPlatformId = VER_PLATFORM_WIN32_NT;
+		info->dwMajorVersion = 5;
+		info->dwMinorVersion = 0;
+	}
 	info->szCSDVersion[0] = 0;
 	return TRUE;
 }
@@ -155,6 +171,77 @@ BOOL WINAPI W32s_GetPrivateProfileStructA(LPCSTR section, LPCSTR key, LPVOID dat
 	}
 	LocalFree(text);
 	return ok;
+}
+
+// TRUE when the volume holding path (or the current directory) allows long file names.
+BOOL W32sLongNames(LPCSTR path)
+{
+	char root[4] = "C:\\";
+	if (path && path[0] && path[1] == ':') root[0] = path[0];
+	else {
+		char current[MAX_PATH];
+		if (!GetCurrentDirectoryA(MAX_PATH, current) || current[1] != ':') return FALSE;
+		root[0] = current[0];
+	}
+	DWORD length = 0, flags = 0;
+	if (!GetVolumeInformationA(root, NULL, 0, NULL, &length, &flags, NULL, 0)) return FALSE;
+	return length > 12;
+}
+
+// ---- diagnostics ------------------------------------------------------------------------------
+// [Win32s] Trace=1 in VNESK.INI appends checkpoints and crashes to VNESK.LOG next to the program.
+
+static char tracePath[MAX_PATH];
+static int traceEnabled = -1;
+
+static void TraceInit()
+{
+	if (traceEnabled >= 0) return;
+	char dir[MAX_PATH], ini[MAX_PATH];
+	DWORD n = GetModuleFileNameA(NULL, dir, MAX_PATH);
+	while (n && dir[n - 1] != '\\') --n;
+	dir[n] = 0;
+	lstrcpyA(ini, dir); lstrcatA(ini, "VNESK.INI");
+	lstrcpyA(tracePath, dir); lstrcatA(tracePath, "VNESK.LOG");
+	traceEnabled = GetPrivateProfileIntA("Win32s", "Trace", 0, ini);
+}
+
+void W32sTrace(const char* format, ...)
+{
+	TraceInit();
+	if (!traceEnabled) return;
+	char line[600];
+	va_list args;
+	va_start(args, format);
+	wvsprintfA(line, format, args);
+	va_end(args);
+	char stamped[640];
+	wsprintfA(stamped, "%lu %s\r\n", GetTickCount(), line);
+	HANDLE file = CreateFileA(tracePath, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (file == INVALID_HANDLE_VALUE) return;
+	SetFilePointer(file, 0, NULL, FILE_END);
+	DWORD written;
+	WriteFile(file, stamped, lstrlenA(stamped), &written, NULL);
+	CloseHandle(file);
+}
+
+static LONG WINAPI Crash(EXCEPTION_POINTERS* info)
+{
+	W32sTrace("crash: code %08lX at %08lX (module base %08lX) eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX esp=%08lX",
+	          info->ExceptionRecord->ExceptionCode, (DWORD)info->ExceptionRecord->ExceptionAddress, (DWORD)GetModuleHandleA(NULL),
+	          info->ContextRecord->Eax, info->ContextRecord->Ebx, info->ContextRecord->Ecx, info->ContextRecord->Edx,
+	          info->ContextRecord->Esi, info->ContextRecord->Edi, info->ContextRecord->Esp);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// Entry point of the Win32s build (/ENTRY:W32sEntry): the crash filter is in place before the C
+// runtime and the static constructors run.
+void WinMainCRTStartup(void);
+void __stdcall W32sEntry(void)
+{
+	SetUnhandledExceptionFilter(Crash);
+	W32sTrace("start: version %08lX, base %08lX", GetVersion(), (DWORD)GetModuleHandleA(NULL));
+	WinMainCRTStartup();
 }
 
 // ---- user32 -----------------------------------------------------------------------------------

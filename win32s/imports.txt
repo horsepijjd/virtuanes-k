@@ -5,7 +5,7 @@
 #            return the given value (the stub pops the stdcall arguments).
 # dll        function                     argbytes mode  missing
 kernel32     lstrcpynA                    12  own
-kernel32     GetVersionExA                4   dyn   fallback
+kernel32     GetVersionExA                4   own
 kernel32     CompareStringA               24  dyn   fallback
 kernel32     GetStringTypeA               20  dyn   fallback
 kernel32     LCMapStringA                 24  dyn   fallback

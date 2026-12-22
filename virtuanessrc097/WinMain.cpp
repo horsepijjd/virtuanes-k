@@ -43,6 +43,7 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 #endif
 
 	// 簡易ウィルスチェック
+	W32S_TRACE(("WinMain"));
 	if( SimpleVirusChecker() > 0 ) {
 		if( ::GetUserDefaultLCID() == 0x0411 ) {
 			if( ::MessageBox( NULL, "このPCはウィルスプログラムに感染している可能性があります。\n"
@@ -85,7 +86,7 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 //DEBUGOUT( "ThreadID:%08X\n", ::GetCurrentThreadId() );
 
 //	CRegistry::SetRegistryKey( "Emulators\\VirtuaNES" );
-	CRegistry::SetRegistryKey( "VirtuaNES.ini" );
+	CRegistry::SetRegistryKey( VNK_INI_FILE );
 
 	if( !CPlugin::FindPlugin( CApp::GetModulePath() ) ) {
 		::MessageBox( NULL, "Language plug-in is not found.", "VirtuaNES", MB_ICONERROR|MB_OK );
@@ -101,12 +102,14 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		goto	_Error_Exit;
 	}
 	CApp::SetPlugin( hPlugin );
+	W32S_TRACE(("plugin loaded"));
 
 	::InitCommonControls();
 
 	// 設定のロード
-	CRegistry::SetRegistryKey( "VirtuaNES.ini" );
+	CRegistry::SetRegistryKey( VNK_INI_FILE );
 	Config.Load();
+	W32S_TRACE(("config loaded"));
 	if (!strncmp(lpCmdLine, aviPrefix, sizeof(aviPrefix) - 1)) {
 		char* args = lpCmdLine + sizeof(aviPrefix) - 1;
 		Config.movie.bPlayChat = *args == '1';
@@ -164,6 +167,7 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		}
 	}
 
+	W32S_TRACE(("creating main window"));
 	if( !MainFrame.Create(NULL) )
 		goto	_Error_Exit;
 	DEBUGOUT( "CreateWindow ok.\n" );
@@ -171,6 +175,7 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	// メインウインドウの表示
 	::ShowWindow( CApp::GetHWnd(), CApp::GetCmdShow() );
 	::UpdateWindow( CApp::GetHWnd() );
+	W32S_TRACE(("main window shown"));
 
 	// フック
 	CWndHook::Initialize();
@@ -235,7 +240,7 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	CWndHook::Release();
 
 	// 設定の保存
-	CRegistry::SetRegistryKey( "VirtuaNES.ini" );
+	CRegistry::SetRegistryKey( VNK_INI_FILE );
 	Config.Save();
 	CRecent::Save();
 
@@ -254,6 +259,7 @@ _DoubleExecute_Exit:
 	return	msg.wParam;
 
 _Error_Exit:
+	W32S_TRACE(("error exit"));
 	// DirectX系破棄
 	DirectDraw.ReleaseDDraw();
 	DirectSound.ReleaseDSound();

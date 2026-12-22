@@ -61,6 +61,125 @@ BYTE* Scratch(DWORD size)
 
 #define UNSUPPORTED { return DDERR_UNSUPPORTED; }
 
+// ---- WinG ----------------------------------------------------------------------------------
+// When WING32.DLL is installed (WinG 1.0 for Win32s, Windows NT and Windows 95), 8-bit frames go
+// through a WinG bitmap, which is much faster than StretchDIBits on Windows 3.1 palette
+// displays. Without WinG, or with [Win32s] WinG=0 in VNESK.INI, nothing of it is loaded.
+struct WinGApi {
+	bool tried, usable;
+	HMODULE dll;
+	HDC (WINAPI* createDC)(void);
+	BOOL (WINAPI* recommend)(BITMAPINFO*);
+	HBITMAP (WINAPI* createBitmap)(HDC, const BITMAPINFO*, void**);
+	UINT (WINAPI* setColors)(HDC, UINT, UINT, const RGBQUAD*);
+	BOOL (WINAPI* stretch)(HDC, int, int, int, int, HDC, int, int, int, int);
+	BOOL (WINAPI* blit)(HDC, int, int, int, int, HDC, int, int);
+	HDC dc;
+	HBITMAP bitmap;
+	HGDIOBJ oldBitmap;
+	BYTE* bits;
+	int width, height;
+	bool topDown;
+	PALETTEENTRY colors[256];
+	bool colorsSet;
+} g_wing;
+
+bool WinGEnabled()
+{
+	char path[MAX_PATH];
+	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+	while (n && path[n - 1] != '\\') --n;
+	path[n] = 0;
+	lstrcatA(path, "VNESK.INI");
+	return GetPrivateProfileIntA("Win32s", "WinG", 1, path) != 0;
+}
+
+bool WinGLoad()
+{
+	if (g_wing.tried) return g_wing.usable;
+	g_wing.tried = true;
+	if (!WinGEnabled()) return false;
+	UINT mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
+	g_wing.dll = LoadLibraryA("WING32.DLL");
+	SetErrorMode(mode);
+	if (!g_wing.dll) return false;
+	*(FARPROC*)&g_wing.createDC = GetProcAddress(g_wing.dll, "WinGCreateDC");
+	*(FARPROC*)&g_wing.recommend = GetProcAddress(g_wing.dll, "WinGRecommendDIBFormat");
+	*(FARPROC*)&g_wing.createBitmap = GetProcAddress(g_wing.dll, "WinGCreateBitmap");
+	*(FARPROC*)&g_wing.setColors = GetProcAddress(g_wing.dll, "WinGSetDIBColorTable");
+	*(FARPROC*)&g_wing.stretch = GetProcAddress(g_wing.dll, "WinGStretchBlt");
+	*(FARPROC*)&g_wing.blit = GetProcAddress(g_wing.dll, "WinGBitBlt");
+	if (!g_wing.createDC || !g_wing.recommend || !g_wing.createBitmap || !g_wing.setColors || !g_wing.stretch || !g_wing.blit) return false;
+	g_wing.dc = g_wing.createDC();
+	g_wing.usable = g_wing.dc != NULL;
+	return g_wing.usable;
+}
+
+void WinGFail()
+{
+	g_wing.usable = false;
+	if (g_wing.dc) {
+		if (g_wing.bitmap) { SelectObject(g_wing.dc, g_wing.oldBitmap); DeleteObject(g_wing.bitmap); }
+		DeleteDC(g_wing.dc);
+	}
+	g_wing.dc = NULL;
+	g_wing.bitmap = NULL;
+}
+
+// Draws w x h pixels of an 8-bit frame (rows of the given pitch) with WinG. False: use GDI.
+bool WinGPresent(HDC dc, HPALETTE palette, const BYTE* pixels, LONG pitch, int w, int h, const RECT& client)
+{
+	if (!WinGLoad() || !g_wing.usable) return false;
+	if (!g_wing.bitmap || g_wing.width != w || g_wing.height != h) {
+		struct { BITMAPINFOHEADER h; RGBQUAD colors[256]; } info;
+		memset(&info, 0, sizeof(info));
+		info.h.biSize = sizeof(BITMAPINFOHEADER);
+		if (!g_wing.recommend((BITMAPINFO*)&info)) { WinGFail(); return false; }
+		g_wing.topDown = info.h.biHeight < 0;
+		info.h.biWidth = w;
+		info.h.biHeight = g_wing.topDown ? -h : h;
+		info.h.biBitCount = 8;
+		info.h.biPlanes = 1;
+		info.h.biCompression = BI_RGB;
+		info.h.biClrUsed = 256;
+		void* bits = NULL;
+		HBITMAP bitmap = g_wing.createBitmap(g_wing.dc, (BITMAPINFO*)&info, &bits);
+		if (!bitmap || !bits) { WinGFail(); return false; }
+		if (g_wing.bitmap) { SelectObject(g_wing.dc, g_wing.oldBitmap); DeleteObject(g_wing.bitmap); }
+		g_wing.oldBitmap = SelectObject(g_wing.dc, bitmap);
+		g_wing.bitmap = bitmap;
+		g_wing.bits = (BYTE*)bits;
+		g_wing.width = w;
+		g_wing.height = h;
+		g_wing.colorsSet = false;
+	}
+	// The WinG bitmap's colors are the logical palette's, so the indices match.
+	PALETTEENTRY entries[256];
+	if (palette && GetPaletteEntries(palette, 0, 256, entries) == 256 &&
+	    (!g_wing.colorsSet || memcmp(entries, g_wing.colors, sizeof(entries)))) {
+		RGBQUAD rgb[256];
+		for (int i = 0; i < 256; ++i) {
+			rgb[i].rgbRed = entries[i].peRed;
+			rgb[i].rgbGreen = entries[i].peGreen;
+			rgb[i].rgbBlue = entries[i].peBlue;
+			rgb[i].rgbReserved = 0;
+		}
+		g_wing.setColors(g_wing.dc, 0, 256, rgb);
+		memcpy(g_wing.colors, entries, sizeof(entries));
+		g_wing.colorsSet = true;
+	}
+	LONG stride = (w + 3) & ~3;
+	for (int y = 0; y < h; ++y) {
+		BYTE* dst = g_wing.bits + (g_wing.topDown ? y : h - 1 - y) * stride;
+		memcpy(dst, pixels + y * pitch, w);
+	}
+	int dw = client.right - client.left, dh = client.bottom - client.top;
+	BOOL done = (dw == w && dh == h) ? g_wing.blit(dc, client.left, client.top, w, h, g_wing.dc, 0, 0)
+	                                 : g_wing.stretch(dc, client.left, client.top, dw, dh, g_wing.dc, 0, 0, w, h);
+	if (!done) { WinGFail(); return false; }
+	return true;
+}
+
 class Clipper : public IDirectDrawClipper {
 public:
 	ULONG refs;
@@ -226,6 +345,11 @@ public:
 			RealizePalette(dc);
 		}
 		SetStretchBltMode(dc, COLORONCOLOR);
+		if (s->bits == 8 && WinGPresent(dc, pal, s->pixels + c.top * s->pitch + c.left, s->pitch, w, h, client)) {
+			if (oldPal) SelectPalette(dc, oldPal, FALSE);
+			::ReleaseDC(window, dc);
+			return;
+		}
 		struct { BITMAPINFOHEADER h; WORD colors[256]; } info;
 		memset(&info, 0, sizeof(info));
 		info.h.biSize = sizeof(BITMAPINFOHEADER);

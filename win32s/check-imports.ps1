@@ -32,6 +32,8 @@ foreach ($file in $Path) {
     $headers = & $Dumpbin /nologo /headers $file
     $subsystem = $headers | Select-String 'subsystem version' | Select-Object -First 1
     if ($subsystem -and $subsystem.Line -notmatch '3\.10') { $bad += "$(Split-Path -Leaf $file): $($subsystem.Line.Trim()) (need 3.10)" }
+    $align = $headers | Select-String '^\s+(\S+) file alignment' | Select-Object -First 1
+    if ($align -and $align.Matches[0].Groups[1].Value -ne '200') { $bad += "$(Split-Path -Leaf $file): file alignment $($align.Matches[0].Groups[1].Value) (Win32s needs 200: link /OPT:NOWIN98)" }
     if ($headers | Select-String 'Relocations stripped') { $bad += "$(Split-Path -Leaf $file): relocations stripped (Win32s needs /FIXED:NO)" }
 }
 if ($bad.Count) { $bad | ForEach-Object { Write-Host $_ }; throw "$($bad.Count) import(s) unavailable on NT 3.1/Win32s." }

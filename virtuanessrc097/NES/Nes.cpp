@@ -3215,6 +3215,16 @@ void NES::AutoMovie(INT mode)
 	        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
 	        GetCurrentProcessId(), ++serial);
 	string path = dir + "\\" + string(rom->GetRomName()).substr(0, 90) + suffix;
+#ifdef VNK_W32S
+	if (!W32sLongNames(dir.c_str())) {
+		// 8.3 names: day, hour, minute, second; the next free one.
+		for (unsigned n = 0; n < 100; ++n) {
+			sprintf(suffix, "\\%02u%02u%02u%02u.VMV", time.wDay, time.wHour, time.wMinute, (time.wSecond + n) % 100);
+			path = dir + suffix;
+			if (GetFileAttributes(path.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+		}
+	}
+#endif
 	try {
 		if (MovieRec(path.c_str(), TRUE)) return;
 	} catch (...) {}

@@ -334,7 +334,7 @@ void KScanRoms(std::vector<KRomEntry>& games, const volatile LONG* cancel) {
     DWORD databaseSize;
     const BYTE* database = RomDatabase(databaseSize);
     const DWORD revision = database ? CRC::CrcRev(databaseSize, const_cast<BYTE*>(database)) : 0;
-    const std::string cachePath = CPathlib::MakePath(CApp::GetModulePath(), "rom-list.cache");
+    const std::string cachePath = CPathlib::MakePath(CApp::GetModulePath(), VNK_ROMCACHE_FILE);
     RomCache cached, current;
     ReadRomCache(cachePath, revision, cached);
     bool changed = false;

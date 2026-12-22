@@ -863,7 +863,7 @@ CGameOption	GameOption;
 
 void	CGameOption::Load( DWORD crc )
 {
-	CRegistry::SetRegistryKey( "GameOption.ini" );
+	CRegistry::SetRegistryKey( VNK_GAMEOPTION_FILE );
 
 	CHAR	szSection[256];
 	::wsprintf( szSection, "%08X", crc );
@@ -875,7 +875,7 @@ void	CGameOption::Load( DWORD crc )
 
 void	CGameOption::Save( LPCSTR name, DWORD crc )
 {
-	CRegistry::SetRegistryKey( "GameOption.ini" );
+	CRegistry::SetRegistryKey( VNK_GAMEOPTION_FILE );
 
 	CHAR	szSection[256];
 	::wsprintf( szSection, "%08X", crc );
@@ -888,7 +888,7 @@ void	CGameOption::Save( LPCSTR name, DWORD crc )
 
 void	CGameOption::Load( DWORD gid, DWORD mid )
 {
-	CRegistry::SetRegistryKey( "GameOption.ini" );
+	CRegistry::SetRegistryKey( VNK_GAMEOPTION_FILE );
 
 	CHAR	szSection[256];
 	::wsprintf( szSection, "%08X%08X", gid, mid );
@@ -899,7 +899,7 @@ void	CGameOption::Load( DWORD gid, DWORD mid )
 
 void	CGameOption::Save( LPCSTR name, DWORD gid, DWORD mid )
 {
-	CRegistry::SetRegistryKey( "GameOption.ini" );
+	CRegistry::SetRegistryKey( VNK_GAMEOPTION_FILE );
 
 	CHAR	szSection[256];
 	::wsprintf( szSection, "%08X%08X", gid, mid );
