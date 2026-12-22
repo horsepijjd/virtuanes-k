@@ -309,6 +309,7 @@ void Start(HWND window, Dialog& dialog) {
     } else KReadRom(dialog.nes, setup);
 
     lstrcpyn(Config.netplay.szNick, setup.nick.c_str(), sizeof(Config.netplay.szNick));
+    W32S_TRACE(("netplay start: host %d address '%s' port %u", setup.host ? 1 : 0, setup.address.c_str(), (unsigned)setup.port));
     bool started = KNet.Begin(setup);
     if (!started && KNet.CustomCertificateFailed() && MessageBox(window,
         "The custom certificate or its matching PEM key could not be loaded. Continue with an emulator-generated certificate?",

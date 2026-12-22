@@ -13,6 +13,8 @@
 //   log <text>              logs text and the active window's title
 //   click <id>              checks a button/radio of the active dialog and sends BN_CLICKED
 //   check <id> <0|1>        sets a button's check state only (no notification)
+//   radio <first> <last> <id>  CheckRadioButton in the active dialog, then BN_CLICKED for id
+//   dialog <title prefix>   waits up to 30 s for a top-level window; the dialog commands use it
 //   text <id> <text>        sets a control's text in the active dialog
 //   select <id> <index>     selects a combo box item in the active dialog (CBN_SELCHANGE)
 //   dlgcmd <id>             posts WM_COMMAND id to the active dialog
@@ -31,7 +33,8 @@ static char logPath[MAX_PATH];
 static HWND target = NULL;
 
 // The foreground window: on Windows NT GetActiveWindow only sees this thread's windows.
-static HWND Dialog() { HWND w = GetForegroundWindow(); return w ? w : GetActiveWindow(); }
+static HWND dialog = NULL;   // set by "dialog <title>"
+static HWND Dialog() { if (dialog && IsWindow(dialog)) return dialog; HWND w = GetForegroundWindow(); return w ? w : GetActiveWindow(); }
 
 static void Log(const char* format, ...)
 {
@@ -119,6 +122,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int)
 			while (!find.found && timeGetTime() - start < 30000) { EnumWindows(EnumProc, (LPARAM)&find); if (!find.found) Pump(200); }
 			target = find.found;
 			Log("window %s: %08lX", arg, (DWORD)target);
+		} else if (!strcmp(line, "dialog")) {
+			Find find = { arg, NULL };
+			DWORD start = timeGetTime();
+			while (!find.found && timeGetTime() - start < 30000) { EnumWindows(EnumProc, (LPARAM)&find); if (!find.found) Pump(200); }
+			dialog = find.found;
+			Log("dialog %s: %08lX", arg, (DWORD)dialog);
 		} else if (!strcmp(line, "key")) {
 			char* hold = strchr(arg, ' ');
 			Key(Number(arg), true, true, hold ? Number(hold + 1) : 150);
@@ -147,6 +156,15 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int)
 			if (c) SendMessageA(c, CB_SETCURSEL, index ? Number(index + 1) : 0, 0);
 			SendMessageA(Dialog(), WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)c);
 			Log("select %s", arg);
+		} else if (!strcmp(line, "check")) {
+			char* v = strchr(arg, ' ');
+			Log("check %s: %ld", arg, (long)SendDlgItemMessageA(Dialog(), Number(arg), BM_SETCHECK, v ? Number(v + 1) : 1, 0));
+		} else if (!strcmp(line, "radio")) {
+			int first = 0, last = 0, id = 0;
+			sscanf(arg, "%i %i %i", &first, &last, &id);
+			BOOL done = CheckRadioButton(Dialog(), first, last, id);
+			SendMessageA(Dialog(), WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)GetDlgItem(Dialog(), id));
+			Log("radio %s: %d, checked %u", arg, done, IsDlgButtonChecked(Dialog(), id));
 		} else if (!strcmp(line, "dlgcmd")) { PostMessageA(Dialog(), WM_COMMAND, Number(arg), 0); Log("dlgcmd %s", arg); }
 		else if (!strcmp(line, "msg")) { char* w = strchr(arg, ' '); Log("msg %s: %ld", arg, (long)SendMessageA(Dialog(), Number(arg), w ? Number(w + 1) : 0, 0)); }
 		else if (!strcmp(line, "read")) { char text[256]; ReadText(Number(arg), text, sizeof(text)); Log("read %s: %s", arg, text); }

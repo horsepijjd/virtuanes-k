@@ -352,15 +352,23 @@ bool Endpoint(const std::string& address, unsigned short defaultPort, sockaddr_i
 
 SOCKET Dial(const sockaddr_in& endpoint, DWORD timeout, const volatile LONG* cancel) {
     Socket socket(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-    if (socket.value == INVALID_SOCKET || !Configure(socket.value)) return INVALID_SOCKET;
+    if (socket.value == INVALID_SOCKET) { W32S_TRACE(("dial: socket failed %d", WSAGetLastError())); return INVALID_SOCKET; }
+    if (!Configure(socket.value)) { W32S_TRACE(("dial: configure failed %d", WSAGetLastError())); return INVALID_SOCKET; }
     DWORD started = GetTickCount();
     if (connect(socket.value, reinterpret_cast<const sockaddr*>(&endpoint), sizeof(endpoint)) != 0) {
-        if (WSAGetLastError() != WSAEWOULDBLOCK || !Wait(socket.value, true, started, timeout, cancel))
+        int connectError = WSAGetLastError();
+        W32S_TRACE(("dial: connect %08lX:%u returned %d", (unsigned long)ntohl(endpoint.sin_addr.s_addr), (unsigned)ntohs(endpoint.sin_port), connectError));
+        if (connectError != WSAEWOULDBLOCK || !Wait(socket.value, true, started, timeout, cancel)) {
+            W32S_TRACE(("dial: wait failed after %lu ms (%d)", GetTickCount() - started, WSAGetLastError()));
             return INVALID_SOCKET;
+        }
         int error = 0, size = sizeof(error);
-        if (getsockopt(socket.value, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) || error)
+        if (getsockopt(socket.value, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&error), &size) || error) {
+            W32S_TRACE(("dial: SO_ERROR %d (getsockopt error %d)", error, WSAGetLastError()));
             return INVALID_SOCKET;
+        }
     }
+    W32S_TRACE(("dial: connected after %lu ms", GetTickCount() - started));
     return socket.Take();
 }
 
@@ -1416,6 +1424,7 @@ bool KNetwork::RunClient() {
     std::vector<KRomEntry> library;
     KScanRoms(library, &cancel);
     if (cancel) return false;
+    W32S_TRACE(("client: address '%s' port %u udp %d", setup.address.c_str(), (unsigned)setup.port, setup.udp ? 1 : 0));
     if (!Endpoint(setup.address, setup.port, hostEndpoint)) { error = "Could not resolve the game host."; return false; }
     Connection host(DialGame(hostEndpoint));
     if (!host.value.Open()) { error = "Could not connect to the game host."; return false; }
