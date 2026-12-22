@@ -183,6 +183,9 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	// Dialogs larger than the screen (320x240 and up) get scroll bars (win32s/fit.cpp).
 	void W32sFitDialogsInstall();
 	W32sFitDialogsInstall();
+	// Option > Small GUI (320x240): dialogs in Small Fonts (win32s/fallbacks.cpp).
+	void W32sSmallGuiInstall(HWND main);
+	W32sSmallGuiInstall( CApp::GetHWnd() );
 #endif
 
 	// ƒ‰ƒ“ƒ`ƒƒ[“¯‹N“®

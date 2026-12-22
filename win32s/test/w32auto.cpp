@@ -12,6 +12,7 @@
 //   shot <name>             logs "shot <name>" and waits 3 s (the host takes the screenshot)
 //   log <text>              logs text and the active window's title
 //   click <id>              checks a button/radio of the active dialog and sends BN_CLICKED
+//   check <id> <0|1>        sets a button's check state only (no notification)
 //   text <id> <text>        sets a control's text in the active dialog
 //   select <id> <index>     selects a combo box item in the active dialog (CBN_SELCHANGE)
 //   dlgcmd <id>             posts WM_COMMAND id to the active dialog
@@ -29,6 +30,9 @@
 static char logPath[MAX_PATH];
 static HWND target = NULL;
 
+// The foreground window: on Windows NT GetActiveWindow only sees this thread's windows.
+static HWND Dialog() { HWND w = GetForegroundWindow(); return w ? w : GetActiveWindow(); }
+
 static void Log(const char* format, ...)
 {
 	char line[512], text[600];
@@ -37,7 +41,8 @@ static void Log(const char* format, ...)
 	wvsprintfA(line, format, args);
 	va_end(args);
 	char title[128] = "";
-	HWND active = GetActiveWindow();
+	HWND active = GetForegroundWindow();
+	if (!active) active = GetActiveWindow();
 	if (active) GetWindowTextA(active, title, sizeof(title));
 	wsprintfA(text, "%lu %s [active: %s]\r\n", timeGetTime(), line, title);
 	HANDLE f = CreateFileA(logPath, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -76,13 +81,11 @@ static void Key(int vk, bool down, bool up, int hold)
 {
 	// keybd_event does nothing on Win32s, so the key messages go straight to the target.
 	BYTE scan = (BYTE)MapVirtualKeyA(vk, 0);
-	HWND to = target ? target : GetActiveWindow();
+	HWND to = target ? target : Dialog();
 	if (down) PostMessageA(to, WM_KEYDOWN, vk, 1 | ((LPARAM)scan << 16));
 	if (down && up) Pump(hold);
 	if (up) PostMessageA(to, WM_KEYUP, vk, 1 | ((LPARAM)scan << 16) | 0xC0000000);
 }
-
-static HWND Dialog() { return GetActiveWindow(); }
 
 static void ReadText(int id, char* text, int room)
 {
@@ -122,9 +125,9 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int)
 		} else if (!strcmp(line, "down")) Key(Number(arg), true, false, 0);
 		else if (!strcmp(line, "up")) Key(Number(arg), false, true, 0);
 		else if (!strcmp(line, "cmd")) { PostMessageA(target, WM_COMMAND, Number(arg), 0); Log("cmd %s", arg); }
-		else if (!strcmp(line, "cancel")) { PostMessageA(GetActiveWindow(), WM_COMMAND, IDCANCEL, 0); Log("cancel"); }
-		else if (!strcmp(line, "ok")) { PostMessageA(GetActiveWindow(), WM_COMMAND, IDOK, 0); Log("ok"); }
-		else if (!strcmp(line, "close")) { PostMessageA(GetActiveWindow(), WM_CLOSE, 0, 0); Log("close"); }
+		else if (!strcmp(line, "cancel")) { PostMessageA(Dialog(), WM_COMMAND, IDCANCEL, 0); Log("cancel"); }
+		else if (!strcmp(line, "ok")) { PostMessageA(Dialog(), WM_COMMAND, IDOK, 0); Log("ok"); }
+		else if (!strcmp(line, "close")) { PostMessageA(Dialog(), WM_CLOSE, 0, 0); Log("close"); }
 		else if (!strcmp(line, "shot")) { Log("shot %s", arg); Pump(3000); }
 		else if (!strcmp(line, "log")) Log("%s", arg);
 		else if (!strcmp(line, "click")) {
