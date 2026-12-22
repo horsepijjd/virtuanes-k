@@ -246,6 +246,7 @@ void	CEmuThread::EventParam2( EMUEVENT ev, INT_PTR param, INT_PTR param2 )
 #else	// VNK_W32S
 
 namespace {
+DWORD timeEmulate = 0, timeBlt = 0, timeFlip = 0, framesRun = 0, w32sTimedStart = 0, timePoll = 0, timeSound = 0, timePass = 0;   // trace statistics
 struct PendingEvent { INT ev; INT_PTR param, param2; };
 deque<PendingEvent> pendingEvents;
 BOOL insidePass = FALSE;	// ThreadProc is running (a frame may call back into the window procedures)
@@ -351,8 +352,15 @@ DWORD	CEmuThread::Idle()
 	if( pendingEvents.empty() && (LONG)(nextDue - now) > 0 ) return nextDue - now;
 	insidePass = TRUE;
 	passWait = 0;
+	DWORD passStart = ::timeGetTime();
 	ThreadProc(NULL);
+	timePass += ::timeGetTime() - passStart;
 	insidePass = FALSE;
+	{
+		static DWORD passes = 0, lastLog = 0;
+		++passes;
+		if( now - lastLog > 5000 ) { W32S_TRACE(("emulator: %lu passes, %lu skipped frames, status %d, wait %lu; ms: frames %lu, blt %lu, flip %lu, poll %lu, sound %lu, passes %lu", passes, framesRun, g_Status, passWait, timeEmulate, timeBlt, timeFlip, timePoll, timeSound, timePass)); lastLog = now; }
+	}
 	nextDue = ::timeGetTime() + passWait;
 	return IsRunning() ? passWait : INFINITE;
 }
@@ -471,7 +479,13 @@ void EndModernNetplay(NES* nes) {
 }
 
 void PollControllers(NES* nes) {
+#ifdef VNK_W32S
+	DWORD pollStart = timeGetTime();
 	DirectInput.Poll();
+	timePoll += timeGetTime() - pollStart;
+#else
+	DirectInput.Poll();
+#endif
 	if (DirectDraw.GetZapperMode()) {
 		LONG x, y;
 		DirectDraw.GetZapperPos(x, y);
@@ -1364,7 +1378,8 @@ EMU_STATE INT	nNetTimeoutCount = 0;
 						for( i = 0; i < frameskipno-1; i++ ) {
 							if( !bNoFrame ) {
 								// Skip frames
-								if( !RunFrame(FALSE) ) {
+								++framesRun;
+if( !RunFrame(FALSE) ) {
 									bPause = TRUE;
 									goto	_emulate_error;
 								}
@@ -1379,7 +1394,8 @@ EMU_STATE INT	nNetTimeoutCount = 0;
 						}
 					}
 					if( !bNoFrame ) {
-						if( !RunFrame(TRUE) ) {
+						W32S_TIMED_BEGIN
+if( !RunFrame(TRUE) ) {
 							bPause = TRUE;
 							goto	_emulate_error;
 						}
@@ -1407,7 +1423,10 @@ EMU_STATE INT	nNetTimeoutCount = 0;
 				// ディスクアクセスランプ
 				DirectDraw.SetDiskAccessLamp( (Config.graphics.bDiskAccessLamp && g_nes->mapper->ExCmdRead( Mapper::EXCMDRD_DISKACCESS ))?TRUE:FALSE );
 				// blit
+				W32S_TIMED_END(timeEmulate)
+				W32S_TIMED_BEGIN
 				DirectDraw.Blt();
+				W32S_TIMED_END(timeBlt)
 
 				// Sound streaming
 				StreamProcess( bEmuPause );
@@ -1425,7 +1444,9 @@ EMU_STATE INT	nNetTimeoutCount = 0;
 				}
 #endif
 
+				W32S_TIMED_BEGIN
 				DirectDraw.Flip();
+				W32S_TIMED_END(timeFlip)
 
 #if	_DEBUGOUT
 {
@@ -1504,6 +1525,10 @@ _emulate_error:;
 
 void	CEmuThread::StreamProcess( BOOL bPause )
 {
+#ifdef VNK_W32S
+	DWORD soundStart = timeGetTime();
+	struct Add { DWORD s; ~Add() { timeSound += timeGetTime() - s; } } add = { soundStart };
+#endif
 	if( g_pThis && g_nes && !bPause && !DirectSound.IsStreamPause() ) {
 		DWORD	dwWrite, dwSize;
 		LPVOID	lpLockPtr;

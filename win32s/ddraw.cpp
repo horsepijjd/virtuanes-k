@@ -19,6 +19,7 @@ namespace {
 HWND g_window = NULL;
 HPALETTE g_palette = NULL;      // logical palette last selected into the primary's DC
 int g_bits = 32;                // surface bits per pixel: 8 or 32
+bool g_paletteDisplay = false;   // the display is a 256-color palette device
 
 enum PresentMode { PRESENT_UNKNOWN, PRESENT_TOPDOWN, PRESENT_BOTTOMUP, PRESENT_24 };
 PresentMode g_present = PRESENT_UNKNOWN;
@@ -32,7 +33,12 @@ void ScreenFormat()
 	bool palette = (GetDeviceCaps(dc, RASTERCAPS) & RC_PALETTE) != 0;
 	ReleaseDC(NULL, dc);
 	int previous = g_bits;
-	g_bits = (bits == 8 && palette) ? 8 : 32;
+	g_paletteDisplay = bits == 8 && palette;
+	// Win32s (Windows 3.1's GDI) converts 24-bit DIBs very slowly; 8-bit DIBs with a color table
+	// are fast at every display depth, so it always gets 8-bit surfaces.
+	DWORD version = GetVersion();
+	bool win32s = (version & 0x80000000) && LOBYTE(LOWORD(version)) < 4;
+	g_bits = (g_paletteDisplay || win32s) ? 8 : 32;
 	if (previous != g_bits) g_present = PRESENT_UNKNOWN;
 }
 
@@ -47,6 +53,28 @@ void PixelFormat(DDPIXELFORMAT& pf)
 		pf.dwGBitMask = 0x0000FF00;
 		pf.dwBBitMask = 0x000000FF;
 	}
+}
+
+// RGB colors of an 8-bit frame: the logical palette's entries. On a display without a palette
+// the static colors (indices 0-9 and 246-255, which DirectDraw.cpp copies from the system palette
+// and the message text uses) are the default palette's instead.
+bool FrameColors(HPALETTE palette, RGBQUAD* rgb)
+{
+	PALETTEENTRY entries[256];
+	if (!palette || GetPaletteEntries(palette, 0, 256, entries) != 256) return false;
+	if (!g_paletteDisplay) {
+		PALETTEENTRY stock[20];
+		if (GetPaletteEntries((HPALETTE)GetStockObject(DEFAULT_PALETTE), 0, 20, stock) == 20) {
+			for (int i = 0; i < 10; ++i) { entries[i] = stock[i]; entries[246 + i] = stock[10 + i]; }
+		}
+	}
+	for (int i = 0; i < 256; ++i) {
+		rgb[i].rgbRed = entries[i].peRed;
+		rgb[i].rgbGreen = entries[i].peGreen;
+		rgb[i].rgbBlue = entries[i].peBlue;
+		rgb[i].rgbReserved = 0;
+	}
+	return true;
 }
 
 BYTE* Scratch(DWORD size)
@@ -80,7 +108,7 @@ struct WinGApi {
 	BYTE* bits;
 	int width, height;
 	bool topDown;
-	PALETTEENTRY colors[256];
+	RGBQUAD colors[256];
 	bool colorsSet;
 } g_wing;
 
@@ -153,19 +181,11 @@ bool WinGPresent(HDC dc, HPALETTE palette, const BYTE* pixels, LONG pitch, int w
 		g_wing.height = h;
 		g_wing.colorsSet = false;
 	}
-	// The WinG bitmap's colors are the logical palette's, so the indices match.
-	PALETTEENTRY entries[256];
-	if (palette && GetPaletteEntries(palette, 0, 256, entries) == 256 &&
-	    (!g_wing.colorsSet || memcmp(entries, g_wing.colors, sizeof(entries)))) {
-		RGBQUAD rgb[256];
-		for (int i = 0; i < 256; ++i) {
-			rgb[i].rgbRed = entries[i].peRed;
-			rgb[i].rgbGreen = entries[i].peGreen;
-			rgb[i].rgbBlue = entries[i].peBlue;
-			rgb[i].rgbReserved = 0;
-		}
+	// The WinG bitmap's colors are the frame's, so the indices match.
+	RGBQUAD rgb[256];
+	if (FrameColors(palette, rgb) && (!g_wing.colorsSet || memcmp(rgb, g_wing.colors, sizeof(rgb)))) {
 		g_wing.setColors(g_wing.dc, 0, 256, rgb);
-		memcpy(g_wing.colors, entries, sizeof(entries));
+		memcpy(g_wing.colors, rgb, sizeof(rgb));
 		g_wing.colorsSet = true;
 	}
 	LONG stride = (w + 3) & ~3;
@@ -350,16 +370,22 @@ public:
 			::ReleaseDC(window, dc);
 			return;
 		}
-		struct { BITMAPINFOHEADER h; WORD colors[256]; } info;
+		struct { BITMAPINFOHEADER h; RGBQUAD colors[256]; } info;
 		memset(&info, 0, sizeof(info));
 		info.h.biSize = sizeof(BITMAPINFOHEADER);
 		info.h.biPlanes = 1;
 		info.h.biCompression = BI_RGB;
 		UINT usage = DIB_RGB_COLORS;
 		if (s->bits == 8) {
-			for (int i = 0; i < 256; ++i) info.colors[i] = (WORD)i;
 			info.h.biClrUsed = 256;
-			usage = DIB_PAL_COLORS;
+			if (g_paletteDisplay) {
+				// indices into the selected logical palette
+				WORD* indices = (WORD*)info.colors;
+				for (int i = 0; i < 256; ++i) indices[i] = (WORD)i;
+				usage = DIB_PAL_COLORS;
+			} else if (!FrameColors(pal, info.colors)) {
+				for (int i = 0; i < 256; ++i) { info.colors[i].rgbRed = info.colors[i].rgbGreen = info.colors[i].rgbBlue = (BYTE)i; info.colors[i].rgbReserved = 0; }
+			}
 		}
 		int done = 0;
 		static const PresentMode order[3] = { PRESENT_TOPDOWN, PRESENT_BOTTOMUP, PRESENT_24 };

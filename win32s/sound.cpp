@@ -52,7 +52,7 @@ void CDirectSound::ReleaseDSound()
 BOOL CDirectSound::InitialBuffer()
 {
 	ReleaseBuffer();
-	if (!waveOutGetNumDevs()) return TRUE;
+	if (!waveOutGetNumDevs()) { W32sTrace("no wave output device"); return TRUE; }
 
 	WAVEFORMATEX format;
 	ZeroMemory(&format, sizeof(format));
@@ -75,7 +75,9 @@ BOOL CDirectSound::InitialBuffer()
 	if (m_dwWaveTarget < 3) m_dwWaveTarget = 3;
 	if (m_dwWaveTarget > m_dwWaveBlocks - 2) m_dwWaveTarget = m_dwWaveBlocks - 2;
 
-	if (waveOutOpen(&m_hWaveOut, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL) != MMSYSERR_NOERROR) {
+	MMRESULT opened = waveOutOpen(&m_hWaveOut, WAVE_MAPPER, &format, 0, 0, CALLBACK_NULL);
+	W32sTrace("waveOutOpen %lu Hz %u bit, block %lu bytes, %lu queued: result %u (%u devices)", format.nSamplesPerSec, format.wBitsPerSample, m_dwDSBlockSize, m_dwWaveTarget, opened, waveOutGetNumDevs());
+	if (opened != MMSYSERR_NOERROR) {
 		m_hWaveOut = NULL;
 		DEBUGOUT("waveOutOpen failed\n");
 		return TRUE;
@@ -168,13 +170,22 @@ BOOL CDirectSound::WaveQueue(DWORD block)
 		return FALSE;
 	}
 	m_dwWaveWritten += m_dwDSBlockSize;
+	static DWORD blocks = 0;
+	if (++blocks % 300 == 1) W32sTrace("sound: %lu blocks written, %lu queued, %lu bytes played", blocks, m_dwWaveQueued + 1, WavePlayedBytes());
 	m_dwWaveBlockEnd[block] = m_dwWaveWritten;
 	m_dwWaveQueued++;
 	return TRUE;
 }
 
+// The wave device may be busy (Windows' startup sound, another program): StreamPlay and the
+// stream keep trying to open it every two seconds.
+static bool wantStream = false;
+static DWORD lastOpenTry = 0;
+
 void CDirectSound::StreamPlay()
 {
+	wantStream = true;
+	if (!m_hWaveOut && waveOutGetNumDevs()) { lastOpenTry = timeGetTime(); InitialBuffer(); wantStream = true; }
 	if (!m_hWaveOut || m_bStreamPlay) return;
 	waveOutReset(m_hWaveOut);
 	m_dwWaveQueued = m_dwWaveHead = m_dwWaveWritten = 0;
@@ -187,6 +198,7 @@ void CDirectSound::StreamPlay()
 
 void CDirectSound::StreamStop()
 {
+	wantStream = false;
 	if (!m_hWaveOut || !m_bStreamPlay) return;
 	m_bStreamPlay = FALSE;
 	m_bStreamPause = FALSE;
@@ -214,6 +226,12 @@ void CDirectSound::StreamResume()
 
 BOOL CDirectSound::GetStreamLockPosition(LPDWORD lpdwStart, LPDWORD lpdwSize)
 {
+	if (!m_hWaveOut && wantStream && waveOutGetNumDevs() && timeGetTime() - lastOpenTry > 2000) {
+		lastOpenTry = timeGetTime();
+		InitialBuffer();
+		wantStream = true;
+		if (m_hWaveOut) StreamPlay();
+	}
 	if (!m_hWaveOut || !m_bStreamPlay || m_bStreamPause) return FALSE;
 	WaveCollect();
 	if (m_dwWaveQueued >= m_dwWaveTarget || m_dwWaveQueued >= m_dwWaveBlocks) return FALSE;

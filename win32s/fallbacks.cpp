@@ -346,6 +346,23 @@ HBRUSH WINAPI W32s_GetSysColorBrush(int index)
 	return brushes[index];
 }
 
+// ---- gdi32 ------------------------------------------------------------------------------------
+
+// AnimatePalette only changes the hardware palette; on displays without one, keep the logical
+// palette's entries current as well (the GDI video code reads them for the 8-bit frames).
+BOOL WINAPI W32s_AnimatePalette(HPALETTE palette, UINT start, UINT count, CONST PALETTEENTRY* entries)
+{
+	typedef BOOL (WINAPI* Animate)(HPALETTE, UINT, UINT, CONST PALETTEENTRY*);
+	static Animate real = NULL;
+	if (!real) real = (Animate)GetProcAddress(GetModuleHandleA("GDI32.DLL"), "AnimatePalette");
+	BOOL done = real ? real(palette, start, count, entries) : FALSE;
+	HDC screen = GetDC(NULL);
+	bool hardware = (GetDeviceCaps(screen, RASTERCAPS) & RC_PALETTE) != 0;
+	ReleaseDC(NULL, screen);
+	if (!hardware) done = SetPaletteEntries(palette, start, count, entries) != 0;
+	return done;
+}
+
 // ---- shlwapi ----------------------------------------------------------------------------------
 
 static bool Slash(char c) { return c == '\\' || c == '/'; }

@@ -99,6 +99,16 @@ void CDirectInput::ReleaseDInput()
 void CDirectInput::Acquire() {}
 void CDirectInput::Unacquire() {}
 
+// Keys seen as WM_KEYDOWN/WM_KEYUP in the message loop (W32sInputMessage). Posted key messages,
+// which do not change GetKeyboardState, count too; cleared when the program is not active.
+static BYTE messageKeys[256];
+
+void W32sInputMessage(const MSG* msg)
+{
+	if (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) messageKeys[msg->wParam & 0xFF] = 0x80;
+	else if (msg->message == WM_KEYUP || msg->message == WM_SYSKEYUP) messageKeys[msg->wParam & 0xFF] = 0;
+}
+
 static LONG Scale(UINT value, UINT low, UINT high)
 {
 	if (high <= low) return 0;
@@ -113,7 +123,10 @@ void CDirectInput::Poll()
 	if (!m_bInitialized) return;
 
 	BYTE keys[256];
+	if (!GetActiveWindow()) ZEROMEMORY(messageKeys, sizeof(messageKeys));
 	if (GetKeyboardState(keys)) {
+		for (INT m = 0; m < 256; m++) keys[m] |= messageKeys[m];
+
 		for (INT vk = 1; vk < 256; vk++) {
 			if (!(keys[vk] & 0x80)) continue;
 			if (m_VkToDik[vk][0]) m_Sw[m_VkToDik[vk][0]] = 0x80;

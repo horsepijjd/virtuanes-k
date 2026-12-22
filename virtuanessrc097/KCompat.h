@@ -38,11 +38,15 @@ extern "C"
 #endif
 void W32sTrace(const char* format, ...);   // [Win32s] Trace=1 in VNESK.INI: VNESK.LOG
 #define W32S_TRACE(text) W32sTrace text
+#define W32S_TIMED_BEGIN w32sTimedStart = timeGetTime();
+#define W32S_TIMED_END(total) total += timeGetTime() - w32sTimedStart;
 #else
 #define VNK_INI_FILE "VirtuaNES.ini"
 #define VNK_GAMEOPTION_FILE "GameOption.ini"
 #define VNK_ROMCACHE_FILE "rom-list.cache"
 #define W32S_TRACE(text)
+#define W32S_TIMED_BEGIN
+#define W32S_TIMED_END(total)
 #endif
 
 #endif

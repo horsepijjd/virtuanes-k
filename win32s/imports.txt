@@ -69,3 +69,4 @@ comctl32     ImageList_LoadImageA         28  own
 comctl32     ImageList_GetImageCount      4   own
 comctl32     ImageList_Draw               24  own
 user32       GetSysColorBrush             4   dyn   fallback
+gdi32        AnimatePalette               16  own

@@ -216,6 +216,8 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 		}
 		if( msg.message == WM_QUIT )
 			break;
+		void W32sInputMessage( const MSG* msg );
+		W32sInputMessage( &msg );
 		bRet = TRUE;
 #else
 	while( (bRet = ::GetMessage( &msg, NULL, 0, 0 )) != 0 ) {
