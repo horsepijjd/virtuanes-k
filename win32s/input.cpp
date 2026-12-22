@@ -101,12 +101,26 @@ void CDirectInput::Unacquire() {}
 
 // Keys seen as WM_KEYDOWN/WM_KEYUP in the message loop (W32sInputMessage). Posted key messages,
 // which do not change GetKeyboardState, count too; cleared when the program is not active.
+// A key pressed and released between two polls stays down for one poll (0x40), so short taps
+// are not lost when a slow frame leaves both messages to the same message loop pass.
 static BYTE messageKeys[256];
+static BYTE messageUnpolled[256];
 
 void W32sInputMessage(const MSG* msg)
 {
-	if (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) messageKeys[msg->wParam & 0xFF] = 0x80;
-	else if (msg->message == WM_KEYUP || msg->message == WM_SYSKEYUP) messageKeys[msg->wParam & 0xFF] = 0;
+	BYTE vk = (BYTE)(msg->wParam & 0xFF);
+	if (msg->message == WM_KEYDOWN || msg->message == WM_SYSKEYDOWN) { messageKeys[vk] = 0x80; messageUnpolled[vk] = 1; }
+	else if (msg->message == WM_KEYUP || msg->message == WM_SYSKEYUP) messageKeys[vk] = messageUnpolled[vk] ? 0x40 : 0;
+}
+
+// -10000..10000 around center: an uncalibrated Windows 3.1 driver (IBMJOY) reports 0-65535 as
+// its range but rests far from the middle, so the center is the first reading of each axis.
+static LONG ScaleCentered(UINT value, UINT low, UINT high, UINT center)
+{
+	if (high <= low) return 0;
+	if (center <= low || center >= high) center = low + (high - low) / 2;
+	if (value >= center) return value >= high ? 10000 : (LONG)((double)(value - center) * 10000.0 / (double)(high - center));
+	return value <= low ? -10000 : -(LONG)((double)(center - value) * 10000.0 / (double)(center - low));
 }
 
 static LONG Scale(UINT value, UINT low, UINT high)
@@ -125,7 +139,11 @@ void CDirectInput::Poll()
 	BYTE keys[256];
 	if (!GetActiveWindow()) ZEROMEMORY(messageKeys, sizeof(messageKeys));
 	if (GetKeyboardState(keys)) {
-		for (INT m = 0; m < 256; m++) keys[m] |= messageKeys[m];
+		for (INT m = 0; m < 256; m++) {
+			if (messageKeys[m]) keys[m] |= 0x80;
+			if (messageKeys[m] == 0x40) messageKeys[m] = 0;
+			messageUnpolled[m] = 0;
+		}
 
 		for (INT vk = 1; vk < 256; vk++) {
 			if (!(keys[vk] & 0x80)) continue;
@@ -143,8 +161,19 @@ void CDirectInput::Poll()
 			continue;
 		}
 		const JOYCAPS& caps = m_JoyCaps[i];
-		LONG x = Scale(info.wXpos, caps.wXmin, caps.wXmax);
-		LONG y = Scale(info.wYpos, caps.wYmin, caps.wYmax);
+		{
+			static UINT lastButtons[16], lastX[16], lastY[16];
+			if (i < 16 && (info.wButtons != lastButtons[i] || (info.wXpos > lastX[i] ? info.wXpos - lastX[i] : lastX[i] - info.wXpos) > (caps.wXmax - caps.wXmin) / 4
+			               || (info.wYpos > lastY[i] ? info.wYpos - lastY[i] : lastY[i] - info.wYpos) > (caps.wYmax - caps.wYmin) / 4)) {
+				W32S_TRACE(("joystick %d: x %u y %u buttons %X (x %u-%u, y %u-%u)", i, info.wXpos, info.wYpos, info.wButtons, caps.wXmin, caps.wXmax, caps.wYmin, caps.wYmax));
+				lastButtons[i] = info.wButtons; lastX[i] = info.wXpos; lastY[i] = info.wYpos;
+			}
+		}
+		static UINT centerX[16], centerY[16];
+		static bool centered[16];
+		if (i < 16 && !centered[i] && !info.wButtons) { centerX[i] = info.wXpos; centerY[i] = info.wYpos; centered[i] = true; }
+		LONG x = i < 16 && centered[i] ? ScaleCentered(info.wXpos, caps.wXmin, caps.wXmax, centerX[i]) : Scale(info.wXpos, caps.wXmin, caps.wXmax);
+		LONG y = i < 16 && centered[i] ? ScaleCentered(info.wYpos, caps.wYmin, caps.wYmax, centerY[i]) : Scale(info.wYpos, caps.wYmin, caps.wYmax);
 		LONG z = caps.wZmax > caps.wZmin ? Scale(info.wZpos, caps.wZmin, caps.wZmax) : 0;
 		m_JoyAxis[i][0] = x;
 		m_JoyAxis[i][1] = y;

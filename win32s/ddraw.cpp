@@ -89,6 +89,8 @@ BYTE* Scratch(DWORD size)
 
 #define UNSUPPORTED { return DDERR_UNSUPPORTED; }
 
+extern "C" void W32sTrace(const char*, ...);
+
 // ---- WinG ----------------------------------------------------------------------------------
 // When WING32.DLL is installed (WinG 1.0 for Win32s, Windows NT and Windows 95), 8-bit frames go
 // through a WinG bitmap, which is much faster than StretchDIBits on Windows 3.1 palette
@@ -130,6 +132,7 @@ bool WinGLoad()
 	UINT mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
 	g_wing.dll = LoadLibraryA("WING32.DLL");
 	SetErrorMode(mode);
+	W32sTrace("WinG: WING32.DLL %s", g_wing.dll ? "loaded" : "not installed");
 	if (!g_wing.dll) return false;
 	*(FARPROC*)&g_wing.createDC = GetProcAddress(g_wing.dll, "WinGCreateDC");
 	*(FARPROC*)&g_wing.recommend = GetProcAddress(g_wing.dll, "WinGRecommendDIBFormat");
@@ -140,6 +143,7 @@ bool WinGLoad()
 	if (!g_wing.createDC || !g_wing.recommend || !g_wing.createBitmap || !g_wing.setColors || !g_wing.stretch || !g_wing.blit) return false;
 	g_wing.dc = g_wing.createDC();
 	g_wing.usable = g_wing.dc != NULL;
+	W32sTrace("WinG: WinGCreateDC %08lX", (DWORD)g_wing.dc);
 	return g_wing.usable;
 }
 
@@ -172,7 +176,8 @@ bool WinGPresent(HDC dc, HPALETTE palette, const BYTE* pixels, LONG pitch, int w
 		info.h.biClrUsed = 256;
 		void* bits = NULL;
 		HBITMAP bitmap = g_wing.createBitmap(g_wing.dc, (BITMAPINFO*)&info, &bits);
-		if (!bitmap || !bits) { WinGFail(); return false; }
+		W32sTrace("WinG: %dx%d bitmap %08lX, %s", w, h, (DWORD)bitmap, g_wing.topDown ? "top-down" : "bottom-up");
+	if (!bitmap || !bits) { WinGFail(); return false; }
 		if (g_wing.bitmap) { SelectObject(g_wing.dc, g_wing.oldBitmap); DeleteObject(g_wing.bitmap); }
 		g_wing.oldBitmap = SelectObject(g_wing.dc, bitmap);
 		g_wing.bitmap = bitmap;
@@ -196,7 +201,7 @@ bool WinGPresent(HDC dc, HPALETTE palette, const BYTE* pixels, LONG pitch, int w
 	int dw = client.right - client.left, dh = client.bottom - client.top;
 	BOOL done = (dw == w && dh == h) ? g_wing.blit(dc, client.left, client.top, w, h, g_wing.dc, 0, 0)
 	                                 : g_wing.stretch(dc, client.left, client.top, dw, dh, g_wing.dc, 0, 0, w, h);
-	if (!done) { WinGFail(); return false; }
+	if (!done) { W32sTrace("WinG: blit failed, using GDI"); WinGFail(); return false; }
 	return true;
 }
 
