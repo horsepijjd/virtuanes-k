@@ -107,7 +107,9 @@ $batch = Join-Path $objects 'build.cmd'
 $commands | Set-Content -Encoding Ascii -LiteralPath $batch
 & cmd.exe /d /c "`"$batch`" 2>&1"
 if ($LASTEXITCODE -ne 0) { throw "Win32s build failed ($LASTEXITCODE)." }
-& "$runtimeRoot/tools/set-pe-version.ps1" -Path $exe
+# 128 KB of the 1 MB stack committed: WinOS/2 does not grow the stack, and the deepest use measured
+# with [Win32s] Trace=1 (every dialog, netplay, Kaillera, fullscreen) is 25 KB.
+& "$runtimeRoot/tools/set-pe-version.ps1" -Path $exe -StackCommit 0x20000
 & "$runtimeRoot/tools/check-imports.ps1" -Path $exe
 
 # English language plugin: resources of release-assets/English.vlp, converted, in a plain resource DLL.

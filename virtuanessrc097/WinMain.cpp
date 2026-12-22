@@ -6,6 +6,9 @@
 #include <crtdbg.h>
 
 #include <string>
+#ifdef VNK_W32S
+#include <memory>
+#endif
 using namespace std;
 
 #include "DebugOut.h"
@@ -59,7 +62,13 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 	}
 
 	// メインフレームウインドウオブジェクト
+#ifdef VNK_W32S
+	// On the heap: the frame is about 70 KB, and the stack commit (all WinOS/2 gives) stays small.
+	std::auto_ptr<CMainFrame> mainFrameHolder( new CMainFrame );
+	CMainFrame&	MainFrame = *mainFrameHolder;
+#else
 	CMainFrame	MainFrame;
+#endif
 
 	// Accept a quoted ROM path followed by whitespace from a shell launcher.
 	while (*lpCmdLine == ' ' || *lpCmdLine == '\t') ++lpCmdLine;

@@ -88,8 +88,16 @@ LRESULT	CALLBACK CWnd::g_WndProc( HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPa
 	// CWnd* this‚ð–„‚ßž‚ñ‚Å‚ ‚é
 	CWnd* pWnd = (CWnd*)::GetWindowLongPtr( hWnd, GWLP_USERDATA );
 
+#ifdef VNK_W32S
+	if( msg == WM_NCLBUTTONDOWN || msg == WM_SYSCOMMAND || msg == WM_ENTERSIZEMOVE || msg == WM_EXITSIZEMOVE || msg == WM_CAPTURECHANGED || msg == WM_CANCELMODE || msg == WM_LBUTTONUP || msg == WM_NCLBUTTONUP )
+		W32S_TRACE(("wndproc %08lX msg %04X wp %08lX lp %08lX", (DWORD)hWnd, msg, (DWORD)wParam, (DWORD)lParam));
+#endif
 	if( pWnd ) {
-		return	pWnd->DispatchWnd( hWnd, msg, wParam, lParam );
+		LRESULT result = pWnd->DispatchWnd( hWnd, msg, wParam, lParam );
+#ifdef VNK_W32S
+		if( msg == WM_NCLBUTTONDOWN || msg == WM_SYSCOMMAND ) W32S_TRACE(("wndproc %04X done", msg));
+#endif
+		return	result;
 	} else {
 		return	::DefWindowProc(  hWnd, msg, wParam, lParam );
 	}

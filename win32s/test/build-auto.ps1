@@ -14,5 +14,5 @@ $ErrorActionPreference = 'Continue'
 & cmd.exe /d /c "$cmd 2>&1" | ForEach-Object { "$_" } | Where-Object { $_ -match 'error|warning C4' } | Write-Host
 $ErrorActionPreference = 'Stop'
 if ($LASTEXITCODE) { throw 'W32AUTO build failed' }
-& "$rt/tools/set-pe-version.ps1" -Path $out
+& "$rt/tools/set-pe-version.ps1" -Path $out -StackCommit 0x10000
 & "$rt/tools/check-imports.ps1" -Path $out
