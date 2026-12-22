@@ -72,3 +72,5 @@ user32       GetSysColorBrush             4   dyn   fallback
 gdi32        AnimatePalette               16  own
 user32       DialogBoxParamA              20  own
 user32       CreateDialogParamA           20  own
+shell32      StrStrIA                     8   own
+shell32      StrCmpNIA                    12  own
