@@ -11,6 +11,13 @@
 //   close                   posts WM_CLOSE to the active window
 //   shot <name>             logs "shot <name>" and waits 3 s (the host takes the screenshot)
 //   log <text>              logs text and the active window's title
+//   click <id>              checks a button/radio of the active dialog and sends BN_CLICKED
+//   text <id> <text>        sets a control's text in the active dialog
+//   select <id> <index>     selects a combo box item in the active dialog (CBN_SELCHANGE)
+//   dlgcmd <id>             posts WM_COMMAND id to the active dialog
+//   read <id>               logs a control's text in the active dialog
+//   msg <msg> <wparam>      sends a message to the active window (e.g. msg 0x115 3: WM_VSCROLL SB_PAGEDOWN)
+//   waittext <id> <text>    waits up to 120 s until a control of the active dialog contains text
 //   quit                    ends W32AUTO
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -75,6 +82,15 @@ static void Key(int vk, bool down, bool up, int hold)
 	if (up) PostMessageA(to, WM_KEYUP, vk, 1 | ((LPARAM)scan << 16) | 0xC0000000);
 }
 
+static HWND Dialog() { return GetActiveWindow(); }
+
+static void ReadText(int id, char* text, int room)
+{
+	text[0] = 0;
+	HWND c = GetDlgItem(Dialog(), id);
+	if (c) GetWindowTextA(c, text, room);
+}
+
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int)
 {
 	char script[MAX_PATH];
@@ -111,6 +127,38 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR args, int)
 		else if (!strcmp(line, "close")) { PostMessageA(GetActiveWindow(), WM_CLOSE, 0, 0); Log("close"); }
 		else if (!strcmp(line, "shot")) { Log("shot %s", arg); Pump(3000); }
 		else if (!strcmp(line, "log")) Log("%s", arg);
+		else if (!strcmp(line, "click")) {
+			int id = Number(arg);
+			HWND c = GetDlgItem(Dialog(), id);
+			if (c) SendMessageA(c, BM_SETCHECK, 1, 0);
+			SendMessageA(Dialog(), WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), (LPARAM)c);
+			Log("click %d: %08lX", id, (DWORD)c);
+		} else if (!strcmp(line, "text")) {
+			char* value = strchr(arg, ' ');
+			if (value) *value++ = 0; else value = arg + strlen(arg);
+			Log("text %s: %d", arg, SetDlgItemTextA(Dialog(), Number(arg), value));
+		} else if (!strcmp(line, "select")) {
+			char* index = strchr(arg, ' ');
+			int id = Number(arg);
+			HWND c = GetDlgItem(Dialog(), id);
+			if (c) SendMessageA(c, CB_SETCURSEL, index ? Number(index + 1) : 0, 0);
+			SendMessageA(Dialog(), WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), (LPARAM)c);
+			Log("select %s", arg);
+		} else if (!strcmp(line, "dlgcmd")) { PostMessageA(Dialog(), WM_COMMAND, Number(arg), 0); Log("dlgcmd %s", arg); }
+		else if (!strcmp(line, "msg")) { char* w = strchr(arg, ' '); Log("msg %s: %ld", arg, (long)SendMessageA(Dialog(), Number(arg), w ? Number(w + 1) : 0, 0)); }
+		else if (!strcmp(line, "read")) { char text[256]; ReadText(Number(arg), text, sizeof(text)); Log("read %s: %s", arg, text); }
+		else if (!strcmp(line, "waittext")) {
+			char* want = strchr(arg, ' ');
+			if (want) *want++ = 0; else want = arg + strlen(arg);
+			char text[256];
+			DWORD start = timeGetTime();
+			for (;;) {
+				ReadText(Number(arg), text, sizeof(text));
+				if (strstr(text, want) || timeGetTime() - start > 120000) break;
+				Pump(250);
+			}
+			Log("waittext %s: %s", arg, text);
+		}
 		else if (!strcmp(line, "quit")) break;
 		else Log("unknown command %s", line);
 	}
