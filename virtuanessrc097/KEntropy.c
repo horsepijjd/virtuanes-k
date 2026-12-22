@@ -204,11 +204,60 @@ static int seed_from(unsigned char *out, unsigned int size,
     return -1;
 }
 
+#ifdef VNK_W32S
+/* Windows NT 3.1 and Win32s have no CryptoAPI and old CPUs no RDRAND, and the Win32s build has no
+   wolfSSL. The UDP session id (the only user there) then comes from timer jitter and system state
+   mixed with a 64-bit finalizer: unpredictable enough to tell sessions apart, not key material. */
+static unsigned __int64 mix64(unsigned __int64 x)
+{
+    x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ui64;
+    x ^= x >> 27; x *= 0x94D049BB133111EBui64;
+    return x ^ (x >> 31);
+}
+
+static unsigned __int64 w32s_clock(void)
+{
+    LARGE_INTEGER counter;
+    if (QueryPerformanceCounter(&counter) && counter.QuadPart) return (unsigned __int64)counter.QuadPart;
+    return GetTickCount();
+}
+
+static int w32s_seed(unsigned char *out, unsigned int size)
+{
+    static unsigned __int64 state;
+    MEMORYSTATUS memory;
+    SYSTEMTIME time;
+    POINT cursor;
+    unsigned int i, round;
+    memory.dwLength = sizeof(memory);
+    GlobalMemoryStatus(&memory);
+    GetSystemTime(&time);
+    if (!GetCursorPos(&cursor)) cursor.x = cursor.y = 0;
+    state ^= mix64(w32s_clock() ^ ((unsigned __int64)GetCurrentProcessId() << 32) ^ GetTickCount());
+    state ^= mix64(((unsigned __int64)memory.dwAvailPhys << 20) ^ memory.dwAvailPageFile ^ ((unsigned __int64)(size_t)&round << 16));
+    state ^= mix64(((unsigned __int64)time.wMilliseconds << 48) ^ ((unsigned __int64)time.wSecond << 40) ^ ((unsigned __int64)cursor.x << 16) ^ cursor.y);
+    for (round = 0; round < 64; ++round) {
+        unsigned __int64 before = w32s_clock(), after;
+        volatile unsigned int spin = 0;
+        for (i = 0; i < 200 + (unsigned int)(state & 255); ++i) spin += i;
+        after = w32s_clock();
+        state = mix64(state ^ (after - before) ^ (after << 17) ^ spin);
+    }
+    for (i = 0; i < size; ++i) {
+        if (!(i & 7)) state = mix64(state + 0x9E3779B97F4A7C15ui64 + w32s_clock());
+        out[i] = (unsigned char)(state >> ((i & 7) * 8));
+    }
+    return 1;
+}
+#endif
+
 int WinNetRandomSeed(unsigned char *out, unsigned int size)
 {
 #ifdef VNK_WOLFSSL
     SeedSource system = InterlockedCompareExchange(&fallback_entropy, 0, 0) ? NULL : system_seed;
     return seed_from(out, size, system, hardware_seed, timing_seed);
+#elif defined(VNK_W32S)
+    return seed_from(out, size, system_seed, hardware_seed, w32s_seed);
 #else
     return seed_from(out, size, system_seed, hardware_seed, NULL);
 #endif

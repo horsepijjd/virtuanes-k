@@ -48,7 +48,15 @@ SOCKET DialLoopback(const sockaddr_in& address) {
 }
 
 bool SessionId(BYTE (&id)[8]) {
+#ifdef VNK_W32S
+    DWORD started = GetTickCount();
+    W32S_TRACE(("udp: session id..."));
+    bool ok = WinNetRandomSeed(id, sizeof(id)) == 0;
+    W32S_TRACE(("udp: session id %d after %lu ms", ok ? 1 : 0, GetTickCount() - started));
+    return ok;
+#else
     return WinNetRandomSeed(id, sizeof(id)) == 0;
+#endif
 }
 
 struct Segment {
@@ -127,9 +135,12 @@ SOCKET KUdpBridge::Connect(const sockaddr_in& endpoint, const volatile LONG* can
     address.sin_family = AF_INET;
     if (bind(network, reinterpret_cast<const sockaddr*>(&address), sizeof(address))) return INVALID_SOCKET;
     SOCKET listener = OpenLoopback(loopback);
+    W32S_TRACE(("udp connect: loopback listener %d port %u (%d)", (int)(listener != INVALID_SOCKET), (unsigned)ntohs(loopback.sin_port), WSAGetLastError()));
     if (listener == INVALID_SOCKET) return INVALID_SOCKET;
     SOCKET relay = DialLoopback(loopback);
+    W32S_TRACE(("udp connect: relay %d (%d)", (int)(relay != INVALID_SOCKET), WSAGetLastError()));
     SOCKET local = relay == INVALID_SOCKET ? INVALID_SOCKET : accept(listener, NULL, NULL);
+    W32S_TRACE(("udp connect: accepted %d (%d)", (int)(local != INVALID_SOCKET), WSAGetLastError()));
     closesocket(listener);
     if (local == INVALID_SOCKET || !ConfigureLocal(local)) {
         CloseSocket(relay);
@@ -141,6 +152,7 @@ SOCKET KUdpBridge::Connect(const sockaddr_in& endpoint, const volatile LONG* can
     if (SessionId(peer->id) && Start()) {
         const DWORD started = GetTickCount();
         while (!*cancel && !connected && GetTickCount() - started < 8000) Sleep(5);
+        W32S_TRACE(("udp connect: connected %d after %lu ms", connected ? 1 : 0, GetTickCount() - started));
         if (connected && !*cancel) return local;
     }
     CloseSocket(local);
@@ -167,7 +179,14 @@ void KUdpBridge::Send(const Peer& peer, BYTE type, DWORD sequence, const char* b
     sequence = htonl(sequence);
     memcpy(packet + 13, &sequence, 4);
     if (size) memcpy(packet + Header, bytes, size);
-    sendto(network, packet, Header + size, 0, reinterpret_cast<const sockaddr*>(&peer.address), sizeof(peer.address));
+    int sentBytes = sendto(network, packet, Header + size, 0, reinterpret_cast<const sockaddr*>(&peer.address), sizeof(peer.address));
+#ifdef VNK_W32S
+    static DWORD sendTrace;
+    if (sentBytes == SOCKET_ERROR || GetTickCount() - sendTrace > 1000) {
+        sendTrace = GetTickCount();
+        W32S_TRACE(("udp send: type %d, %d bytes to %08lX:%u: %d (%d)", (int)type, Header + size, (unsigned long)ntohl(peer.address.sin_addr.s_addr), (unsigned)ntohs(peer.address.sin_port), sentBytes, WSAGetLastError()));
+    }
+#endif
 }
 
 void KUdpBridge::Receive(const char* packet, int size, const sockaddr_in& address, DWORD now) {
@@ -283,8 +302,13 @@ void KUdpBridge::Run() {
                 FD_SET(peer.stream, &reads);
         }
         timeval interval = {0, 4000};
-        select(0, &reads, NULL, NULL, &interval);
+        int selected = select(0, &reads, NULL, NULL, &interval);
         const DWORD now = GetTickCount();
+#ifdef VNK_W32S
+        static DWORD loopTrace, loops;
+        ++loops;
+        if (now - loopTrace > 1000) { loopTrace = now; W32S_TRACE(("udp run: %lu loops, select %d (%d), %u peers, connected %d", loops, selected, WSAGetLastError(), (unsigned)peers.size(), connected ? 1 : 0)); }
+#endif
         for (int read = 0; read < 128; ++read) {
             sockaddr_in address;
             int length = sizeof(address);

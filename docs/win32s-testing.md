@@ -44,7 +44,7 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
 | Small GUI (Option > Small GUI) | yes (320x240 and 640x480) | | | |
 | WinG installed / not installed | yes / yes | | | |
 | Joystick (IBMJOY.DRV) | detected and read, see below | | | |
-| Built-in netplay against the host | yes (TCP, under QEMU: NE2000 + TCP/IP-32) | yes (TCP) | yes (TCP) | see below |
+| Built-in netplay against the host | yes (TCP, under QEMU: NE2000 + TCP/IP-32) | yes (TCP and UDP) | yes (TCP) | see below |
 
 Notes:
 
@@ -61,3 +61,4 @@ Notes:
   without real input. Moving a physical stick still needs to be tried.
 - **Windows 95 RTM:** its SHELL32 does not export `StrStrIA`/`StrCmpNIA` (NT 3.1 and Win32s do), so
   the program failed to load until the runtime replaced them.
+- **UDP netplay:** the UDP session id needs random bytes. NT 3.1 and Win32s have no CryptoAPI, QEMU's Pentium has no RDRAND, and the Win32s build has no wolfSSL, so the id failed and UDP joins hung. `KEntropy.c` now falls back to timer jitter and system state on the Win32s build. That is enough to tell sessions apart, but it is not key material, and this build has no encryption anyway.
