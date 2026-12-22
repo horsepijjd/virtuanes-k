@@ -1,4 +1,9 @@
 #include "KDialogs.h"
+#ifdef VNK_W32S
+static const UINT KW32sTimer = 20;   // also runs the netplay coroutines (KNet.Poll)
+#else
+static const UINT KW32sTimer = 100;
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -322,7 +327,7 @@ void Start(HWND window, Dialog& dialog) {
     dialog.trustPromptShown = false;
     SetItemText(window, IDC_K_FINGERPRINT, setup.host ? KNet.HostFingerprint() : setup.expectedFingerprint.c_str());
     Controls(window, dialog);
-    SetTimer(window, 1, 100, NULL);
+    SetTimer(window, 1, KW32sTimer, NULL);
 }
 
 void StartWaitingGame(HWND window, Dialog& dialog) {

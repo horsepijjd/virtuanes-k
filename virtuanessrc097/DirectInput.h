@@ -87,6 +87,13 @@ protected:
 #endif
 
 	WORD	m_JoyAxisMode[DIJOYSTICK_MAX];
+#ifdef VNK_W32S
+	// win32s/input.cpp: keyboard through USER, joysticks through WINMM (joyGetPos).
+	BOOL	m_bInitialized;
+	UINT	m_JoyID[DIJOYSTICK_MAX];
+	JOYCAPS	m_JoyCaps[DIJOYSTICK_MAX];
+	BYTE	m_VkToDik[256][2];
+#endif
 
 	// プロテクトメンバ関数
 	static	BOOL CALLBACK DIEnumDevicesCallback( LPDIDEVICEINSTANCE lpddi, LPVOID pvRef );

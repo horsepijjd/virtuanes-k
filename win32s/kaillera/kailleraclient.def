@@ -1,0 +1,10 @@
+LIBRARY KAILLERACLIENT
+EXPORTS
+    kailleraGetVersion
+    kailleraInit
+    kailleraShutdown
+    kailleraSetInfos
+    kailleraSelectServerDialog
+    kailleraModifyPlayValues
+    kailleraChatSend
+    kailleraEndGame

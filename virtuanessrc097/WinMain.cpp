@@ -174,6 +174,11 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 
 	// フック
 	CWndHook::Initialize();
+#ifdef VNK_W32S
+	// Dialogs larger than the screen (320x240 and up) get scroll bars (win32s/fit.cpp).
+	void W32sFitDialogsInstall();
+	W32sFitDialogsInstall();
+#endif
 
 	// ランチャー同時起動
 	if( Config.general.bStartupLauncher ) {
@@ -197,7 +202,19 @@ INT WINAPI WinMain( HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLin
 
 	MSG	msg;
 	BOOL	bRet;
+#ifdef VNK_W32S
+	// No emulator thread: run frames whenever the queue is empty.
+	for( ;; ) {
+		if( !::PeekMessage( &msg, NULL, 0, 0, PM_REMOVE ) ) {
+			CEmuThread::Wait( Emu.Idle() );
+			continue;
+		}
+		if( msg.message == WM_QUIT )
+			break;
+		bRet = TRUE;
+#else
 	while( (bRet = ::GetMessage( &msg, NULL, 0, 0 )) != 0 ) {
+#endif
 		// エラー？
 		if( bRet == -1 )
 			break;

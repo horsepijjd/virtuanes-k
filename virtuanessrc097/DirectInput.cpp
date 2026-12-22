@@ -8,7 +8,9 @@
 
 CDirectInput	DirectInput;
 
+#ifndef VNK_W32S
 #define	COMUSE	TRUE
+#endif
 
 //
 // Table
@@ -103,6 +105,8 @@ LPSTR	CDirectInput::DIKeyDirTable2[] = {
 // ç\íz/è¡ñ≈
 //////////////////////////////////////////////////////////////////////
 
+#ifndef VNK_W32S
+// The Win32s build has its own versions of these in win32s/input.cpp.
 CDirectInput::CDirectInput()
 {
 	m_lpDI          = NULL;
@@ -460,6 +464,8 @@ DIJOYSTATE	js;
 		}
 	}
 }
+
+#endif
 
 LPCSTR	CDirectInput::SearchKeyName( INT key )
 {

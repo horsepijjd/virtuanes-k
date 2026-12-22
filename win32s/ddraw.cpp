@@ -1,0 +1,638 @@
+// DirectDraw 7 objects implemented with GDI for the Win32s / Windows NT 3.1 build.
+// DirectDraw.cpp keeps using IDirectDraw7 and its surfaces; here surfaces are plain memory and
+// whatever reaches the primary surface is drawn into the window with StretchDIBits.
+//  * 256-color palette displays: 8-bit surfaces holding indices into the program's logical palette
+//    (DIB_PAL_COLORS), as DirectDraw's 8-bit modes did.
+//  * Every other display: 32-bit X8R8G8B8 surfaces. Windows 3.1's GDI (Win32s, WinOS/2) has no
+//    32-bit or top-down DIBs, so frames are then converted to bottom-up 24-bit DIBs.
+// Display modes cannot be changed (Win32s has no ChangeDisplaySettings): only the current one is
+// offered and "full screen" is the window covering the screen.
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <objbase.h>
+#include <ddraw.h>
+#include <string.h>
+#include <stdlib.h>
+
+namespace {
+
+HWND g_window = NULL;
+HPALETTE g_palette = NULL;      // logical palette last selected into the primary's DC
+int g_bits = 32;                // surface bits per pixel: 8 or 32
+
+enum PresentMode { PRESENT_UNKNOWN, PRESENT_TOPDOWN, PRESENT_BOTTOMUP, PRESENT_24 };
+PresentMode g_present = PRESENT_UNKNOWN;
+BYTE* g_scratch = NULL;
+DWORD g_scratchSize = 0;
+
+void ScreenFormat()
+{
+	HDC dc = GetDC(NULL);
+	int bits = GetDeviceCaps(dc, BITSPIXEL) * GetDeviceCaps(dc, PLANES);
+	bool palette = (GetDeviceCaps(dc, RASTERCAPS) & RC_PALETTE) != 0;
+	ReleaseDC(NULL, dc);
+	int previous = g_bits;
+	g_bits = (bits == 8 && palette) ? 8 : 32;
+	if (previous != g_bits) g_present = PRESENT_UNKNOWN;
+}
+
+void PixelFormat(DDPIXELFORMAT& pf)
+{
+	memset(&pf, 0, sizeof(pf));
+	pf.dwSize = sizeof(pf);
+	pf.dwFlags = DDPF_RGB | (g_bits == 8 ? DDPF_PALETTEINDEXED8 : 0);
+	pf.dwRGBBitCount = g_bits;
+	if (g_bits == 32) {
+		pf.dwRBitMask = 0x00FF0000;
+		pf.dwGBitMask = 0x0000FF00;
+		pf.dwBBitMask = 0x000000FF;
+	}
+}
+
+BYTE* Scratch(DWORD size)
+{
+	if (size > g_scratchSize) {
+		free(g_scratch);
+		g_scratch = (BYTE*)malloc(size);
+		g_scratchSize = g_scratch ? size : 0;
+	}
+	return g_scratch;
+}
+
+#define UNSUPPORTED { return DDERR_UNSUPPORTED; }
+
+class Clipper : public IDirectDrawClipper {
+public:
+	ULONG refs;
+	HWND window;
+	Clipper() : refs(1), window(NULL) {}
+	STDMETHOD(QueryInterface)(REFIID, LPVOID*) { return E_NOINTERFACE; }
+	STDMETHOD_(ULONG, AddRef)() { return ++refs; }
+	STDMETHOD_(ULONG, Release)() { ULONG r = --refs; if (!r) delete this; return r; }
+	STDMETHOD(GetClipList)(LPRECT, LPRGNDATA, LPDWORD) UNSUPPORTED
+	STDMETHOD(GetHWnd)(HWND* w) { *w = window; return DD_OK; }
+	STDMETHOD(Initialize)(LPDIRECTDRAW, DWORD) { return DD_OK; }
+	STDMETHOD(IsClipListChanged)(BOOL* changed) { *changed = FALSE; return DD_OK; }
+	STDMETHOD(SetClipList)(LPRGNDATA, DWORD) { return DD_OK; }
+	STDMETHOD(SetHWnd)(DWORD, HWND w) { window = w; return DD_OK; }
+};
+
+class Palette : public IDirectDrawPalette {
+public:
+	ULONG refs;
+	PALETTEENTRY entries[256];
+	HPALETTE gdi;
+	Palette(LPPALETTEENTRY initial) : refs(1), gdi(NULL)
+	{
+		memcpy(entries, initial, sizeof(entries));
+		struct { WORD version, count; PALETTEENTRY e[256]; } log;
+		log.version = 0x300;
+		log.count = 256;
+		memcpy(log.e, entries, sizeof(entries));
+		gdi = CreatePalette((LOGPALETTE*)&log);
+	}
+	~Palette() { if (g_palette == gdi) g_palette = NULL; if (gdi) DeleteObject(gdi); }
+	STDMETHOD(QueryInterface)(REFIID, LPVOID*) { return E_NOINTERFACE; }
+	STDMETHOD_(ULONG, AddRef)() { return ++refs; }
+	STDMETHOD_(ULONG, Release)() { ULONG r = --refs; if (!r) delete this; return r; }
+	STDMETHOD(GetCaps)(LPDWORD caps) { *caps = DDPCAPS_8BIT; return DD_OK; }
+	STDMETHOD(GetEntries)(DWORD, DWORD first, DWORD count, LPPALETTEENTRY out)
+	{
+		memcpy(out, entries + first, count * sizeof(PALETTEENTRY));
+		return DD_OK;
+	}
+	STDMETHOD(Initialize)(LPDIRECTDRAW, DWORD, LPPALETTEENTRY) { return DD_OK; }
+	STDMETHOD(SetEntries)(DWORD, DWORD first, DWORD count, LPPALETTEENTRY in)
+	{
+		if (first + count > 256) return DDERR_INVALIDPARAMS;
+		memcpy(entries + first, in, count * sizeof(PALETTEENTRY));
+		if (gdi) {
+			AnimatePalette(gdi, first, count, in);   // PC_RESERVED entries
+			SetPaletteEntries(gdi, first, count, in); // the others
+		}
+		return DD_OK;
+	}
+};
+
+class Surface : public IDirectDrawSurface7 {
+public:
+	ULONG refs;
+	bool primary;
+	int width, height, bits;
+	LONG pitch;
+	BYTE* pixels;
+	bool keyed;
+	DWORD key;
+	Clipper* clipper;
+	Palette* palette;
+	Surface* back;
+	// GetDC on a memory surface
+	HDC memoryDC;
+	HBITMAP bitmap;
+	HGDIOBJ oldBitmap;
+	HWND dcWindow;
+
+	Surface(bool isPrimary, int w, int h)
+		: refs(1), primary(isPrimary), width(w), height(h), bits(g_bits), pitch(0), pixels(NULL), keyed(false), key(0),
+		  clipper(NULL), palette(NULL), back(NULL), memoryDC(NULL), bitmap(NULL), oldBitmap(NULL), dcWindow(NULL)
+	{
+		if (!primary) {
+			pitch = ((width * (bits / 8)) + 3) & ~3;
+			pixels = (BYTE*)calloc(pitch, height);
+		}
+	}
+	~Surface()
+	{
+		if (clipper) clipper->Release();
+		if (palette) palette->Release();
+		if (back) back->Release();
+		free(pixels);
+	}
+
+	HWND Window() const { return clipper && clipper->window ? clipper->window : g_window; }
+
+	void Rect(LPRECT in, RECT& out) const
+	{
+		if (in) out = *in;
+		else SetRect(&out, 0, 0, width, height);
+	}
+
+	void Fill(const RECT& r, DWORD color)
+	{
+		RECT c;
+		RECT all = { 0, 0, width, height };
+		if (!IntersectRect(&c, &r, &all)) return;
+		for (int y = c.top; y < c.bottom; ++y) {
+			BYTE* row = pixels + y * pitch;
+			if (bits == 8) memset(row + c.left, (BYTE)color, c.right - c.left);
+			else for (int x = c.left; x < c.right; ++x) ((DWORD*)row)[x] = color;
+		}
+	}
+
+	// Nearest-neighbour stretch with clipping to this surface and an optional source color key.
+	void Copy(const RECT& d, Surface* s, const RECT& r, bool useKey)
+	{
+		int dw = d.right - d.left, dh = d.bottom - d.top, sw = r.right - r.left, sh = r.bottom - r.top;
+		if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || s->bits != bits) return;
+		int x0 = d.left < 0 ? 0 : d.left, x1 = d.right > width ? width : d.right;
+		int y0 = d.top < 0 ? 0 : d.top, y1 = d.bottom > height ? height : d.bottom;
+		bool key = useKey && s->keyed;
+		for (int y = y0; y < y1; ++y) {
+			int sy = r.top + (y - d.top) * sh / dh;
+			if (sy < 0 || sy >= s->height) continue;
+			BYTE* drow = pixels + y * pitch;
+			const BYTE* srow = s->pixels + sy * s->pitch;
+			if (bits == 8) {
+				if (!key && sw == dw && x0 == d.left && x1 == d.right && r.left >= 0 && r.right <= s->width) {
+					memcpy(drow + x0, srow + r.left, x1 - x0);
+					continue;
+				}
+				for (int x = x0; x < x1; ++x) {
+					int sx = r.left + (x - d.left) * sw / dw;
+					if (sx < 0 || sx >= s->width) continue;
+					BYTE v = srow[sx];
+					if (!key || v != (BYTE)s->key) drow[x] = v;
+				}
+			} else {
+				if (!key && sw == dw && r.left >= 0 && r.right <= s->width) {
+					memcpy(drow + x0 * 4, srow + (r.left + x0 - d.left) * 4, (x1 - x0) * 4);
+					continue;
+				}
+				for (int x = x0; x < x1; ++x) {
+					int sx = r.left + (x - d.left) * sw / dw;
+					if (sx < 0 || sx >= s->width) continue;
+					DWORD v = ((const DWORD*)srow)[sx];
+					if (!key || v != s->key) ((DWORD*)drow)[x] = v;
+				}
+			}
+		}
+	}
+
+	// Draws part of a memory surface into the window, in client coordinates.
+	void Present(Surface* s, const RECT& r, const RECT& client)
+	{
+		HWND window = Window();
+		if (!window || !s->pixels) return;
+		RECT c = r;
+		RECT all = { 0, 0, s->width, s->height };
+		if (!IntersectRect(&c, &r, &all)) return;
+		int w = c.right - c.left, h = c.bottom - c.top;
+		int dw = client.right - client.left, dh = client.bottom - client.top;
+		if (dw <= 0 || dh <= 0) return;
+		HDC dc = ::GetDC(window);
+		HPALETTE pal = palette ? palette->gdi : g_palette, oldPal = NULL;
+		if (s->bits == 8 && pal) {
+			oldPal = SelectPalette(dc, pal, FALSE);
+			RealizePalette(dc);
+		}
+		SetStretchBltMode(dc, COLORONCOLOR);
+		struct { BITMAPINFOHEADER h; WORD colors[256]; } info;
+		memset(&info, 0, sizeof(info));
+		info.h.biSize = sizeof(BITMAPINFOHEADER);
+		info.h.biPlanes = 1;
+		info.h.biCompression = BI_RGB;
+		UINT usage = DIB_RGB_COLORS;
+		if (s->bits == 8) {
+			for (int i = 0; i < 256; ++i) info.colors[i] = (WORD)i;
+			info.h.biClrUsed = 256;
+			usage = DIB_PAL_COLORS;
+		}
+		int done = 0;
+		static const PresentMode order[3] = { PRESENT_TOPDOWN, PRESENT_BOTTOMUP, PRESENT_24 };
+		// Probe once (the first mode GDI accepts), then keep it even if a later call draws nothing.
+		for (int attempt = 0; attempt < 3; ++attempt) {
+			PresentMode mode = g_present == PRESENT_UNKNOWN ? order[attempt] : g_present;
+			if (mode == PRESENT_24 && s->bits == 8) break;
+			if (mode == PRESENT_TOPDOWN) {
+				info.h.biWidth = s->pitch / (s->bits / 8);
+				info.h.biHeight = -h;
+				info.h.biBitCount = (WORD)s->bits;
+				done = StretchDIBits(dc, client.left, client.top, dw, dh, c.left, 0, w, h,
+				                     s->pixels + c.top * s->pitch, (BITMAPINFO*)&info, usage, SRCCOPY);
+			} else {
+				int bytes = mode == PRESENT_24 ? 3 : s->bits / 8;
+				LONG stride = ((w * bytes) + 3) & ~3;
+				BYTE* out = Scratch(stride * h);
+				if (!out) break;
+				for (int y = 0; y < h; ++y) {
+					const BYTE* src = s->pixels + (c.top + y) * s->pitch + c.left * (s->bits / 8);
+					BYTE* dst = out + (h - 1 - y) * stride;
+					if (bytes == 3) {
+						const DWORD* p = (const DWORD*)src;
+						for (int x = 0; x < w; ++x, dst += 3) {
+							DWORD v = p[x];
+							dst[0] = (BYTE)v; dst[1] = (BYTE)(v >> 8); dst[2] = (BYTE)(v >> 16);
+						}
+					} else {
+						memcpy(dst, src, w * bytes);
+					}
+				}
+				info.h.biWidth = w;
+				info.h.biHeight = h;
+				info.h.biBitCount = (WORD)(bytes * 8);
+				done = StretchDIBits(dc, client.left, client.top, dw, dh, 0, 0, w, h, out, (BITMAPINFO*)&info, usage, SRCCOPY);
+			}
+			if (g_present != PRESENT_UNKNOWN) break;
+			if (done && done != GDI_ERROR) { g_present = mode; break; }
+		}
+		if (oldPal) SelectPalette(dc, oldPal, FALSE);
+		::ReleaseDC(window, dc);
+	}
+
+	// IUnknown
+	STDMETHOD(QueryInterface)(REFIID, LPVOID*) { return E_NOINTERFACE; }
+	STDMETHOD_(ULONG, AddRef)() { return ++refs; }
+	STDMETHOD_(ULONG, Release)() { ULONG r = --refs; if (!r) delete this; return r; }
+	// IDirectDrawSurface7
+	STDMETHOD(AddAttachedSurface)(LPDIRECTDRAWSURFACE7) UNSUPPORTED
+	STDMETHOD(AddOverlayDirtyRect)(LPRECT) UNSUPPORTED
+	STDMETHOD(Blt)(LPRECT dest, LPDIRECTDRAWSURFACE7 source, LPRECT src, DWORD flags, LPDDBLTFX fx)
+	{
+		Surface* s = (Surface*)source;
+		if (flags & DDBLT_COLORFILL) {
+			if (!fx) return DDERR_INVALIDPARAMS;
+			if (primary) {
+				HWND window = Window();
+				if (!window) return DD_OK;
+				RECT r;
+				GetClientRect(window, &r);
+				HDC dc = ::GetDC(window);
+				FillRect(dc, &r, (HBRUSH)GetStockObject(BLACK_BRUSH));
+				::ReleaseDC(window, dc);
+				return DD_OK;
+			}
+			RECT d;
+			Rect(dest, d);
+			Fill(d, fx->dwFillColor);
+			return DD_OK;
+		}
+		if (!s) return DDERR_INVALIDPARAMS;
+		RECT r;
+		s->Rect(src, r);
+		if (primary) {
+			HWND window = Window();
+			if (!window) return DD_OK;
+			RECT client;
+			if (dest) {
+				// DirectDraw's primary surface is the whole screen.
+				POINT origin = { 0, 0 };
+				ClientToScreen(window, &origin);
+				client = *dest;
+				OffsetRect(&client, -origin.x, -origin.y);
+			} else {
+				GetClientRect(window, &client);
+			}
+			Present(s, r, client);
+			return DD_OK;
+		}
+		RECT d;
+		Rect(dest, d);
+		Copy(d, s, r, (flags & DDBLT_KEYSRC) != 0);
+		return DD_OK;
+	}
+	STDMETHOD(BltBatch)(LPDDBLTBATCH, DWORD, DWORD) UNSUPPORTED
+	STDMETHOD(BltFast)(DWORD x, DWORD y, LPDIRECTDRAWSURFACE7 source, LPRECT src, DWORD flags)
+	{
+		Surface* s = (Surface*)source;
+		RECT r;
+		s->Rect(src, r);
+		RECT d = { (LONG)x, (LONG)y, (LONG)x + r.right - r.left, (LONG)y + r.bottom - r.top };
+		return Blt(&d, source, &r, (flags & DDBLTFAST_SRCCOLORKEY) ? DDBLT_KEYSRC : 0, NULL);
+	}
+	STDMETHOD(DeleteAttachedSurface)(DWORD, LPDIRECTDRAWSURFACE7) UNSUPPORTED
+	STDMETHOD(EnumAttachedSurfaces)(LPVOID, LPDDENUMSURFACESCALLBACK7) UNSUPPORTED
+	STDMETHOD(EnumOverlayZOrders)(DWORD, LPVOID, LPDDENUMSURFACESCALLBACK7) UNSUPPORTED
+	STDMETHOD(Flip)(LPDIRECTDRAWSURFACE7, DWORD)
+	{
+		if (!primary || !back) return DDERR_NOTFLIPPABLE;
+		RECT r = { 0, 0, back->width, back->height };
+		Present(back, r, r);
+		return DD_OK;
+	}
+	STDMETHOD(GetAttachedSurface)(LPDDSCAPS2 caps, LPDIRECTDRAWSURFACE7* out)
+	{
+		if (!back || !(caps->dwCaps & DDSCAPS_BACKBUFFER)) return DDERR_NOTFOUND;
+		back->AddRef();
+		*out = back;
+		return DD_OK;
+	}
+	STDMETHOD(GetBltStatus)(DWORD) { return DD_OK; }
+	STDMETHOD(GetCaps)(LPDDSCAPS2 caps)
+	{
+		memset(caps, 0, sizeof(*caps));
+		caps->dwCaps = primary ? DDSCAPS_PRIMARYSURFACE : (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY);
+		return DD_OK;
+	}
+	STDMETHOD(GetClipper)(LPDIRECTDRAWCLIPPER* out)
+	{
+		if (!clipper) return DDERR_NOCLIPPERATTACHED;
+		clipper->AddRef();
+		*out = clipper;
+		return DD_OK;
+	}
+	STDMETHOD(GetColorKey)(DWORD, LPDDCOLORKEY k)
+	{
+		if (!keyed) return DDERR_NOCOLORKEY;
+		k->dwColorSpaceLowValue = k->dwColorSpaceHighValue = key;
+		return DD_OK;
+	}
+	STDMETHOD(GetDC)(HDC* out)
+	{
+		if (primary) {
+			HWND window = Window();
+			dcWindow = window;
+			*out = ::GetDC(window);
+			return *out ? DD_OK : DDERR_GENERIC;
+		}
+		if (memoryDC) return DDERR_DCALREADYCREATED;
+		HDC screen = ::GetDC(NULL);
+		memoryDC = CreateCompatibleDC(screen);
+		bitmap = CreateCompatibleBitmap(screen, width, height);
+		::ReleaseDC(NULL, screen);
+		if (!memoryDC || !bitmap) {
+			if (memoryDC) DeleteDC(memoryDC);
+			if (bitmap) DeleteObject(bitmap);
+			memoryDC = NULL; bitmap = NULL;
+			return DDERR_GENERIC;
+		}
+		oldBitmap = SelectObject(memoryDC, bitmap);
+		PatBlt(memoryDC, 0, 0, width, height, BLACKNESS);
+		*out = memoryDC;
+		return DD_OK;
+	}
+	STDMETHOD(GetFlipStatus)(DWORD) { return DD_OK; }
+	STDMETHOD(GetOverlayPosition)(LPLONG, LPLONG) UNSUPPORTED
+	STDMETHOD(GetPalette)(LPDIRECTDRAWPALETTE* out)
+	{
+		if (!palette) return DDERR_NOPALETTEATTACHED;
+		palette->AddRef();
+		*out = palette;
+		return DD_OK;
+	}
+	STDMETHOD(GetPixelFormat)(LPDDPIXELFORMAT pf) { PixelFormat(*pf); pf->dwRGBBitCount = bits; return DD_OK; }
+	STDMETHOD(GetSurfaceDesc)(LPDDSURFACEDESC2 d)
+	{
+		DWORD size = d->dwSize;
+		memset(d, 0, sizeof(DDSURFACEDESC2));
+		d->dwSize = size;
+		d->dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_CAPS;
+		if (primary) {
+			d->dwWidth = GetSystemMetrics(SM_CXSCREEN);
+			d->dwHeight = GetSystemMetrics(SM_CYSCREEN);
+			d->lPitch = d->dwWidth * (bits / 8);
+		} else {
+			d->dwWidth = width;
+			d->dwHeight = height;
+			d->lPitch = pitch;
+		}
+		PixelFormat(d->ddpfPixelFormat);
+		d->ddpfPixelFormat.dwRGBBitCount = bits;
+		GetCaps(&d->ddsCaps);
+		return DD_OK;
+	}
+	STDMETHOD(Initialize)(LPDIRECTDRAW, LPDDSURFACEDESC2) { return DDERR_ALREADYINITIALIZED; }
+	STDMETHOD(IsLost)() { return DD_OK; }
+	STDMETHOD(Lock)(LPRECT r, LPDDSURFACEDESC2 d, DWORD, HANDLE)
+	{
+		if (primary) return DDERR_UNSUPPORTED;
+		GetSurfaceDesc(d);
+		d->lpSurface = pixels + (r ? r->top * pitch + r->left * (bits / 8) : 0);
+		d->dwFlags |= DDSD_LPSURFACE;
+		return DD_OK;
+	}
+	STDMETHOD(ReleaseDC)(HDC dc)
+	{
+		if (primary) {
+			// Remember the logical palette DirectDraw.cpp selected for the 8-bit modes.
+			HPALETTE previous = SelectPalette(dc, (HPALETTE)GetStockObject(DEFAULT_PALETTE), FALSE);
+			if (previous && previous != (HPALETTE)GetStockObject(DEFAULT_PALETTE)) g_palette = previous;
+			::ReleaseDC(dcWindow, dc);
+			return DD_OK;
+		}
+		if (dc != memoryDC) return DDERR_INVALIDPARAMS;
+		// Copy what GDI drew back into the surface.
+		SelectObject(memoryDC, oldBitmap);
+		LONG stride = width * 3;
+		stride = (stride + 3) & ~3;
+		BYTE* rgb = (BYTE*)malloc(stride * height);
+		if (rgb) {
+			BITMAPINFO info;
+			memset(&info, 0, sizeof(info));
+			info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+			info.bmiHeader.biWidth = width;
+			info.bmiHeader.biHeight = height;
+			info.bmiHeader.biPlanes = 1;
+			info.bmiHeader.biBitCount = 24;
+			info.bmiHeader.biCompression = BI_RGB;
+			if (GetDIBits(memoryDC, bitmap, 0, height, rgb, &info, DIB_RGB_COLORS)) {
+				PALETTEENTRY system[256];
+				int systemCount = 0;
+				if (bits == 8) {
+					HDC screen = ::GetDC(NULL);
+					systemCount = GetSystemPaletteEntries(screen, 0, 256, system);
+					::ReleaseDC(NULL, screen);
+				}
+				for (int y = 0; y < height; ++y) {
+					const BYTE* src = rgb + (height - 1 - y) * stride;
+					BYTE* dst = pixels + y * pitch;
+					for (int x = 0; x < width; ++x, src += 3) {
+						if (bits == 32) {
+							((DWORD*)dst)[x] = src[0] | (src[1] << 8) | (src[2] << 16);
+						} else {
+							// Nearest of the static colors (0-9, 246-255), as the glyphs only use those.
+							int best = 0, bestDistance = 0x7FFFFFFF;
+							for (int i = 0; i < 20 && systemCount == 256; ++i) {
+								int index = i < 10 ? i : 236 + i;
+								int db = system[index].peBlue - src[0], dg = system[index].peGreen - src[1], dr = system[index].peRed - src[2];
+								int distance = db * db + dg * dg + dr * dr;
+								if (distance < bestDistance) { bestDistance = distance; best = index; }
+							}
+							if (systemCount != 256) best = (src[0] | src[1] | src[2]) ? 255 : 0;
+							dst[x] = (BYTE)best;
+						}
+					}
+				}
+			}
+			free(rgb);
+		}
+		DeleteObject(bitmap);
+		DeleteDC(memoryDC);
+		memoryDC = NULL;
+		bitmap = NULL;
+		return DD_OK;
+	}
+	STDMETHOD(Restore)() { return DD_OK; }
+	STDMETHOD(SetClipper)(LPDIRECTDRAWCLIPPER c)
+	{
+		if (c) c->AddRef();
+		if (clipper) clipper->Release();
+		clipper = (Clipper*)c;
+		return DD_OK;
+	}
+	STDMETHOD(SetColorKey)(DWORD, LPDDCOLORKEY k)
+	{
+		keyed = k != NULL;
+		key = k ? k->dwColorSpaceLowValue : 0;
+		return DD_OK;
+	}
+	STDMETHOD(SetOverlayPosition)(LONG, LONG) UNSUPPORTED
+	STDMETHOD(SetPalette)(LPDIRECTDRAWPALETTE p)
+	{
+		if (p) p->AddRef();
+		if (palette) palette->Release();
+		palette = (Palette*)p;
+		if (back) back->SetPalette(p);
+		return DD_OK;
+	}
+	STDMETHOD(Unlock)(LPRECT) { return DD_OK; }
+	STDMETHOD(UpdateOverlay)(LPRECT, LPDIRECTDRAWSURFACE7, LPRECT, DWORD, LPDDOVERLAYFX) UNSUPPORTED
+	STDMETHOD(UpdateOverlayDisplay)(DWORD) UNSUPPORTED
+	STDMETHOD(UpdateOverlayZOrder)(DWORD, LPDIRECTDRAWSURFACE7) UNSUPPORTED
+	STDMETHOD(GetDDInterface)(LPVOID*) UNSUPPORTED
+	STDMETHOD(PageLock)(DWORD) { return DD_OK; }
+	STDMETHOD(PageUnlock)(DWORD) { return DD_OK; }
+	STDMETHOD(SetSurfaceDesc)(LPDDSURFACEDESC2, DWORD) UNSUPPORTED
+	STDMETHOD(SetPrivateData)(REFGUID, LPVOID, DWORD, DWORD) UNSUPPORTED
+	STDMETHOD(GetPrivateData)(REFGUID, LPVOID, LPDWORD) UNSUPPORTED
+	STDMETHOD(FreePrivateData)(REFGUID) UNSUPPORTED
+	STDMETHOD(GetUniquenessValue)(LPDWORD v) { *v = 1; return DD_OK; }
+	STDMETHOD(ChangeUniquenessValue)() { return DD_OK; }
+	STDMETHOD(SetPriority)(DWORD) UNSUPPORTED
+	STDMETHOD(GetPriority)(LPDWORD) UNSUPPORTED
+	STDMETHOD(SetLOD)(DWORD) UNSUPPORTED
+	STDMETHOD(GetLOD)(LPDWORD) UNSUPPORTED
+};
+
+class DirectDraw : public IDirectDraw7 {
+public:
+	ULONG refs;
+	DirectDraw() : refs(1) { ScreenFormat(); }
+	STDMETHOD(QueryInterface)(REFIID, LPVOID*) { return E_NOINTERFACE; }
+	STDMETHOD_(ULONG, AddRef)() { return ++refs; }
+	STDMETHOD_(ULONG, Release)() { ULONG r = --refs; if (!r) delete this; return r; }
+	STDMETHOD(Compact)() { return DD_OK; }
+	STDMETHOD(CreateClipper)(DWORD, LPDIRECTDRAWCLIPPER* out, IUnknown*) { *out = new Clipper; return DD_OK; }
+	STDMETHOD(CreatePalette)(DWORD, LPPALETTEENTRY entries, LPDIRECTDRAWPALETTE* out, IUnknown*)
+	{
+		*out = new Palette(entries);
+		return DD_OK;
+	}
+	STDMETHOD(CreateSurface)(LPDDSURFACEDESC2 d, LPDIRECTDRAWSURFACE7* out, IUnknown*)
+	{
+		*out = NULL;
+		if (d->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE) {
+			ScreenFormat();
+			int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+			Surface* p = new Surface(true, w, h);
+			if ((d->dwFlags & DDSD_BACKBUFFERCOUNT) && d->dwBackBufferCount) {
+				p->back = new Surface(false, w, h);
+				if (!p->back->pixels) { p->Release(); return DDERR_OUTOFMEMORY; }
+			}
+			*out = p;
+			return DD_OK;
+		}
+		if (!(d->dwFlags & DDSD_WIDTH) || !(d->dwFlags & DDSD_HEIGHT) || !d->dwWidth || !d->dwHeight) return DDERR_INVALIDPARAMS;
+		Surface* s = new Surface(false, d->dwWidth, d->dwHeight);
+		if (!s->pixels) { s->Release(); return DDERR_OUTOFMEMORY; }
+		*out = s;
+		return DD_OK;
+	}
+	STDMETHOD(DuplicateSurface)(LPDIRECTDRAWSURFACE7, LPDIRECTDRAWSURFACE7*) UNSUPPORTED
+	STDMETHOD(EnumDisplayModes)(DWORD, LPDDSURFACEDESC2, LPVOID context, LPDDENUMMODESCALLBACK2 callback)
+	{
+		DDSURFACEDESC2 d;
+		GetDisplayMode(&d);
+		callback(&d, context);
+		return DD_OK;
+	}
+	STDMETHOD(EnumSurfaces)(DWORD, LPDDSURFACEDESC2, LPVOID, LPDDENUMSURFACESCALLBACK7) UNSUPPORTED
+	STDMETHOD(FlipToGDISurface)() { return DD_OK; }
+	STDMETHOD(GetCaps)(LPDDCAPS a, LPDDCAPS b)
+	{
+		if (a) { DWORD s = a->dwSize; memset(a, 0, s); a->dwSize = s; }
+		if (b) { DWORD s = b->dwSize; memset(b, 0, s); b->dwSize = s; }
+		return DD_OK;
+	}
+	STDMETHOD(GetDisplayMode)(LPDDSURFACEDESC2 d)
+	{
+		ScreenFormat();
+		memset(d, 0, sizeof(DDSURFACEDESC2));
+		d->dwSize = sizeof(DDSURFACEDESC2);
+		d->dwFlags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT | DDSD_REFRESHRATE;
+		d->dwWidth = GetSystemMetrics(SM_CXSCREEN);
+		d->dwHeight = GetSystemMetrics(SM_CYSCREEN);
+		d->lPitch = d->dwWidth * (g_bits / 8);
+		PixelFormat(d->ddpfPixelFormat);
+		return DD_OK;
+	}
+	STDMETHOD(GetFourCCCodes)(LPDWORD count, LPDWORD) { *count = 0; return DD_OK; }
+	STDMETHOD(GetGDISurface)(LPDIRECTDRAWSURFACE7*) UNSUPPORTED
+	STDMETHOD(GetMonitorFrequency)(LPDWORD f) { *f = 60; return DD_OK; }
+	STDMETHOD(GetScanLine)(LPDWORD) UNSUPPORTED
+	STDMETHOD(GetVerticalBlankStatus)(LPBOOL b) { *b = TRUE; return DD_OK; }
+	STDMETHOD(Initialize)(GUID*) { return DD_OK; }
+	STDMETHOD(RestoreDisplayMode)() { return DD_OK; }
+	STDMETHOD(SetCooperativeLevel)(HWND window, DWORD) { if (window) g_window = window; return DD_OK; }
+	STDMETHOD(SetDisplayMode)(DWORD, DWORD, DWORD, DWORD, DWORD) { return DD_OK; }
+	STDMETHOD(WaitForVerticalBlank)(DWORD, HANDLE) { return DD_OK; }
+	STDMETHOD(GetAvailableVidMem)(LPDDSCAPS2, LPDWORD total, LPDWORD available)
+	{
+		if (total) *total = 0;
+		if (available) *available = 0;
+		return DD_OK;
+	}
+	STDMETHOD(GetSurfaceFromDC)(HDC, LPDIRECTDRAWSURFACE7*) UNSUPPORTED
+	STDMETHOD(RestoreAllSurfaces)() { return DD_OK; }
+	STDMETHOD(TestCooperativeLevel)() { return DD_OK; }
+	STDMETHOD(GetDeviceIdentifier)(LPDDDEVICEIDENTIFIER2, DWORD) UNSUPPORTED
+	STDMETHOD(StartModeTest)(LPSIZE, DWORD, DWORD) UNSUPPORTED
+	STDMETHOD(EvaluateMode)(DWORD, DWORD*) UNSUPPORTED
+};
+
+}
+
+extern "C" HRESULT WINAPI DirectDrawCreateEx(GUID*, LPVOID* out, REFIID, IUnknown*)
+{
+	*out = static_cast<IDirectDraw7*>(new DirectDraw);
+	return DD_OK;
+}

@@ -1,0 +1,71 @@
+# Imports that Windows NT 3.1 or Win32s 1.25a cannot resolve when the program loads.
+# The linker takes these __imp__ slots from shims.obj instead of the import libraries.
+#   own:     always use W32s_<name> (win32s/fallbacks.cpp, win32s/comctl.cpp, ...)
+#   dyn:     GetProcAddress at the first call; when missing use W32s_<name> ("fallback") or
+#            return the given value (the stub pops the stdcall arguments).
+# dll        function                     argbytes mode  missing
+kernel32     lstrcpynA                    12  own
+kernel32     GetVersionExA                4   dyn   fallback
+kernel32     CompareStringA               24  dyn   fallback
+kernel32     GetStringTypeA               20  dyn   fallback
+kernel32     LCMapStringA                 24  dyn   fallback
+kernel32     GetEnvironmentStringsW       0   dyn   0
+kernel32     FreeEnvironmentStringsA      4   dyn   1
+kernel32     FreeEnvironmentStringsW      4   dyn   1
+kernel32     GetPrivateProfileStructA     20  own
+kernel32     WritePrivateProfileStructA   20  own
+user32       SetScrollInfo                16  dyn   fallback
+user32       GetScrollInfo                12  dyn   fallback
+user32       RegisterClassExA             4   dyn   fallback
+user32       DrawEdge                     16  dyn   fallback
+advapi32     CryptAcquireContextA         20  dyn   0
+advapi32     CryptReleaseContext          8   dyn   0
+advapi32     CryptGenRandom               12  dyn   0
+advapi32     CryptCreateHash              20  dyn   0
+advapi32     CryptHashData                16  dyn   0
+advapi32     CryptGetHashParam            20  dyn   0
+advapi32     CryptDestroyHash             4   dyn   0
+shell32      SHGetMalloc                  4   dyn   0x80004001
+shell32      SHBrowseForFolderA           4   dyn   0
+shell32      SHGetPathFromIDListA         8   dyn   0
+ole32        CoInitialize                 4   dyn   0x80004005
+ole32        CoUninitialize               0   dyn   0
+ole32        CoCreateInstance             20  dyn   0x80004005
+imm32        ImmAssociateContext          8   dyn   0
+shlwapi      PathCanonicalizeA            8   own
+shlwapi      PathAppendA                  8   own
+shlwapi      PathUnquoteSpacesA           4   own
+shlwapi      PathIsRelativeA              4   own
+shlwapi      PathFindExtensionA           4   own
+msacm32      acmStreamOpen                32  dyn   1
+msacm32      acmStreamClose               8   dyn   1
+msacm32      acmStreamSize                16  dyn   1
+msacm32      acmStreamPrepareHeader       12  dyn   1
+msacm32      acmStreamUnprepareHeader     12  dyn   1
+msacm32      acmStreamConvert             12  dyn   1
+msacm32      acmFormatChooseA             4   dyn   1
+msacm32      acmMetrics                   12  dyn   1
+msvfw32      ICSeqCompressFrameStart      8   dyn   0
+msvfw32      ICSeqCompressFrameEnd        4   dyn   0
+msvfw32      ICSeqCompressFrame           20  dyn   0
+msvfw32      ICSendMessage                16  dyn   -1
+msvfw32      ICCompressorChoose           24  dyn   0
+msvfw32      ICCompressorFree             4   dyn   0
+wininet      InternetOpenA                20  dyn   0
+wininet      InternetSetOptionA           16  dyn   0
+wininet      InternetConnectA             32  dyn   0
+wininet      InternetCloseHandle          4   dyn   0
+wininet      HttpOpenRequestA             32  dyn   0
+wininet      HttpSendRequestA             20  dyn   0
+wininet      HttpQueryInfoA               20  dyn   0
+wininet      InternetReadFile             16  dyn   0
+wininet      InternetCrackUrlA            16  dyn   0
+comctl32     InitCommonControls           0   own
+comctl32     CreateStatusWindowA          16  own
+comctl32     ImageList_Create             20  own
+comctl32     ImageList_Destroy            4   own
+comctl32     ImageList_ReplaceIcon        12  own
+comctl32     ImageList_LoadImageA         28  own
+comctl32     ImageList_GetImageCount      4   own
+comctl32     ImageList_Draw               24  own
+user32       GetSysColorBrush             4   dyn   fallback

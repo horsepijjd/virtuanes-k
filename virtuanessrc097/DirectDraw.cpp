@@ -8,7 +8,12 @@
 
 CDirectDraw	DirectDraw;
 
+#ifdef VNK_W32S
+// win32s/ddraw.cpp provides DirectDrawCreateEx over GDI.
+#define	COMUSE	FALSE
+#else
 #define	COMUSE	TRUE
+#endif
 #define	DYNDLL	FALSE
 
 CDirectDraw::BLTFUNC	CDirectDraw::NormalBltTable[] = {

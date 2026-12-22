@@ -7,7 +7,9 @@
 
 CDirectSound	DirectSound;
 
+#ifndef VNK_W32S
 #define	COMUSE	TRUE
+#endif
 
 //
 // WaveFile‚Ìƒ[ƒh‚Æƒƒ‚ƒŠ‚Ö‚Ì•Û
@@ -169,6 +171,8 @@ INT	CDirectSound::m_BufferSizeTable[] = {
 	2, 3, 4, 5, 6, 7, 8, 9, 10, 0
 };
 
+#ifndef VNK_W32S
+// The Win32s build has its own waveOut implementation of these in win32s/sound.cpp.
 CDirectSound::CDirectSound()
 {
 	m_lpDS        = NULL;
@@ -610,4 +614,5 @@ void	CDirectSound::ReleaseEsfBuffer()
 		m_EsfWaveFile[i].Free();
 	}
 }
+#endif
 

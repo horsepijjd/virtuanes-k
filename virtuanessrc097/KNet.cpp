@@ -19,6 +19,10 @@
 #include "NES/ROM.h"
 #include "NetPlay.h"
 #include "KailleraApi.h"
+#ifdef VNK_W32S
+#include "EmuThread.h"
+#include "w32sthread.h"
+#endif
 #include "zlib.h"
 
 #ifdef VNK_WOLFSSL
@@ -945,6 +949,9 @@ void KNetwork::StartHost(KSetup* prepared) {
 }
 
 int KNetwork::Poll() {
+#ifdef VNK_W32S
+    W32sThreadsRun(40);   // the setup worker is a coroutine (win32s/thread.cpp)
+#endif
     if (worker && WaitForSingleObject(worker, 0) == WAIT_OBJECT_0) {
         CloseHandle(worker);
         worker = NULL;
@@ -2132,7 +2139,13 @@ int WINAPI KNetwork::KailleraStart(char* game, int player, int players) {
         return 1;
     }
     while (KNet.Connected()) {
+#ifdef VNK_W32S
+        // No emulator thread: frames run from this loop while the game lasts.
+        const DWORD wait = Emu.Idle();
+        CEmuThread::Wait(wait > 100 ? 100 : wait);
+#else
         MsgWaitForMultipleObjects(0, NULL, FALSE, 100, QS_ALLINPUT);
+#endif
         MSG message;
         while (PeekMessage(&message, NULL, 0, 0, PM_REMOVE)) {
             if (message.message == WM_QUIT) {

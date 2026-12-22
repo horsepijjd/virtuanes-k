@@ -425,7 +425,13 @@ WNDMSG	CMainFrame::OnCreate( WNDMSGPARAM )
 	::memset( m_KeyOld, 0x00, sizeof(m_KeyBuf) );
 	::memset( m_KeyCnt, 0x00, sizeof(m_KeyCnt) );
 
+#ifdef VNK_W32S
+	// No threads: a timer polls the shortcut keys while no game runs.
+	VOID CALLBACK W32sKeyTimer( HWND, UINT, UINT, DWORD );
+	::SetTimer( NULL, 0, 20, (TIMERPROC)W32sKeyTimer );
+#else
 	::_beginthread( KeyThreadProc, 0, NULL );
+#endif
 
 	ZEROMEMORY( m_KeyBuf, sizeof(m_KeyBuf) );
 	ZEROMEMORY( m_KeyCnt, sizeof(m_KeyCnt) );
@@ -3564,6 +3570,16 @@ BYTE	KeyInp[256+64*8];
 	}
 }
 
+#ifdef VNK_W32S
+VOID CALLBACK W32sKeyTimer( HWND, UINT, UINT, DWORD )
+{
+	if( !Emu.IsRunning() && CApp::GetHWnd() && ::IsWindow( CApp::GetHWnd() ) ) {
+		DirectInput.Poll();
+		CMainFrame::OnKeyControl();
+	}
+}
+#endif
+
 void _cdecl CMainFrame::KeyThreadProc( LPVOID lpParam )
 {
 	while( !m_bKeyThreadExit ) {
@@ -3577,6 +3593,8 @@ void _cdecl CMainFrame::KeyThreadProc( LPVOID lpParam )
 			OnKeyControl();
 		}
 	}
+#ifndef VNK_W32S
 	_endthread();
+#endif
 }
 

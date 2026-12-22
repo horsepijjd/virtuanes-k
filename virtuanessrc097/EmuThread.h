@@ -143,6 +143,15 @@ public:
 	//
 	NES*	GetNES()	{ return g_nes; }
 
+#ifdef VNK_W32S
+	// Win32s build (no threads): the message loops run the emulator, one pass of ThreadProc's
+	// loop at a time, and events are handled at once instead of being signalled to a thread.
+	DWORD	Idle();				// runs a frame when one is due; ms until the next, INFINITE when stopped
+	static	void	Wait( DWORD ms );	// until a message arrives or ms pass
+	static	BOOL	IsWin32s();
+	static	void	Post( INT ev, INT_PTR param, INT_PTR param2 );
+#endif
+
 protected:
 	static	void	DiskCommand( BYTE cmd );
 	static	BOOL	FrameInput();

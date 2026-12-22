@@ -25,7 +25,12 @@ HINSTANCE CPlugin::LoadPlugin()
 
 HINSTANCE CPlugin::LoadPluginID( INT nID )
 {
+#ifdef VNK_W32S
+	// Win32s and Windows NT 3.1 have no LOAD_LIBRARY_AS_DATAFILE; the plug-in is a resource DLL.
+	return ::LoadLibrary( m_Plugin[nID].Path );
+#else
 	return ::LoadLibraryEx( m_Plugin[nID].Path, NULL, LOAD_LIBRARY_AS_DATAFILE );
+#endif
 }
 
 BOOL	CPlugin::FindPlugin( LPCSTR lpModulePath )

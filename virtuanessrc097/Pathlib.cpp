@@ -94,8 +94,21 @@ INT CALLBACK	CPathlib::BffCallback( HWND hWnd, UINT uMsg, LPARAM lParam, WPARAM 
 	return	TRUE;
 }
 
+#ifdef VNK_W32S
+BOOL W32sSelectFolder( HWND owner, LPCSTR title, LPSTR folder );
+BOOL W32sHasFolderBrowser();
+#endif
+
 BOOL	CPathlib::SelectFolder( HWND hWnd, LPCSTR lpszTitle, LPSTR lpszFolder )
 {
+#ifdef VNK_W32S
+	// Win32s and Windows NT 3.1 have no shell folder browser (win32s/folder.cpp).
+	if( !W32sHasFolderBrowser() ) {
+		if( !W32sSelectFolder( hWnd, lpszTitle, lpszFolder ) ) return FALSE;
+		if( ::strlen(lpszFolder) > 3 ) ::strcat( lpszFolder, "\\" );
+		return TRUE;
+	}
+#endif
 	BROWSEINFO	bi;
 	LPITEMIDLIST	pidl;
 

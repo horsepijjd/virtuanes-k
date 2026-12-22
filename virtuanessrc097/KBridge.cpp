@@ -606,9 +606,16 @@ void KBridgeStart() {
     settings.relayGuests = GetPrivateProfileIntA(section, "RelayGuests", 0, file) != 0;
     wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+#ifdef VNK_W32S
+    // Matterbridge needs WinINet, which Win32s and Windows NT 3.1 do not have: the relay stays off.
+    if (false) {
+#else
     if (wake && stop) {
+#endif
         unsigned id;
+#ifndef VNK_W32S
         worker = reinterpret_cast<HANDLE>(_beginthreadex(NULL, 0, Run, NULL, 0, &id));
+#endif
     }
     KBridgeSetMode(KBridgeOffline);
 }

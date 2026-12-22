@@ -98,6 +98,7 @@ void	CEmuThread::SetPriority( INT nPriority )
 	}
 }
 
+#ifndef VNK_W32S
 BOOL	CEmuThread::Start( HWND hWnd, NES* nes )
 {
 	Stop();
@@ -242,8 +243,144 @@ void	CEmuThread::EventParam2( EMUEVENT ev, INT_PTR param, INT_PTR param2 )
 	}
 }
 
-void	CEmuThread::DiskCommand( BYTE cmd )
+#else	// VNK_W32S
+
+namespace {
+struct PendingEvent { INT ev; INT_PTR param, param2; };
+deque<PendingEvent> pendingEvents;
+BOOL insidePass = FALSE;	// ThreadProc is running (a frame may call back into the window procedures)
+BOOL eventOnly = FALSE;		// ThreadProc handles the queued events and returns before emulating
+BOOL resetState = FALSE;	// ThreadProc reinitializes its state (Start)
+DWORD nextDue = 0;		// timeGetTime() when the next pass should run
+DWORD passWait = 0;		// what the last pass asked to wait, in ms
+
+BOOL TakeEvent(INT& ev, INT_PTR& param, INT_PTR& param2)
 {
+	if (pendingEvents.empty()) return FALSE;
+	ev = pendingEvents.front().ev;
+	param = pendingEvents.front().param;
+	param2 = pendingEvents.front().param2;
+	pendingEvents.pop_front();
+	return TRUE;
+}
+}
+
+BOOL CEmuThread::IsWin32s()
+{
+	DWORD version = ::GetVersion();
+	return (version & 0x80000000) && LOBYTE(LOWORD(version)) < 4;
+}
+
+// Queues an event and, unless a frame is being emulated right now, handles it at once.
+void CEmuThread::Post( INT ev, INT_PTR param, INT_PTR param2 )
+{
+	PendingEvent pending = { ev, param, param2 };
+	pendingEvents.push_back(pending);
+	if (insidePass) return;
+	insidePass = eventOnly = TRUE;
+	while (!pendingEvents.empty()) ThreadProc(NULL);
+	insidePass = eventOnly = FALSE;
+}
+
+BOOL	CEmuThread::Start( HWND hWnd, NES* nes )
+{
+	Stop();
+	g_hWnd = hWnd;
+	g_nes = nes;
+	m_nPauseCount = 0;
+	pendingEvents.clear();
+	resetState = TRUE;
+	g_Status = STATUS_RUN;
+	Post( EV_INITIAL, 0, 0 );
+	nextDue = ::timeGetTime();
+	return	TRUE;
+}
+
+void	CEmuThread::Stop()
+{
+	if( IsRunning() ) {
+		KNet.Interrupt();
+		Post( EV_EXIT, 0, 0 );
+		g_Status = STATUS_NONE;
+		pendingEvents.clear();
+		NetPlay.Disconnect();
+	}
+}
+
+void	CEmuThread::Pause()
+{
+	if( IsRunning() ) {
+		if( !IsPausing() ) {
+			Post( EV_PAUSE, 0, 0 );
+			g_Status = STATUS_PAUSE;
+		}
+		m_nPauseCount++;
+	}
+}
+
+void	CEmuThread::Resume()
+{
+	if( IsRunning() && IsPausing() ) {
+		if( --m_nPauseCount <= 0 ) {
+			m_nPauseCount = 0;
+			Post( EV_RESUME, 0, 0 );
+			g_Status = STATUS_RUN;
+		}
+	}
+}
+
+void	CEmuThread::Event( EMUEVENT ev )
+{
+	if( IsRunning() ) Post( ev, 0, -1 );
+}
+
+void	CEmuThread::EventParam( EMUEVENT ev, INT_PTR param )
+{
+	if( IsRunning() ) Post( ev, param, -1 );
+}
+
+void	CEmuThread::EventParam2( EMUEVENT ev, INT_PTR param, INT_PTR param2 )
+{
+	if( IsRunning() ) Post( ev, param, param2 );
+}
+
+DWORD	CEmuThread::Idle()
+{
+	if( !IsRunning() || insidePass ) return INFINITE;
+	DWORD now = ::timeGetTime();
+	if( pendingEvents.empty() && (LONG)(nextDue - now) > 0 ) return nextDue - now;
+	insidePass = TRUE;
+	passWait = 0;
+	ThreadProc(NULL);
+	insidePass = FALSE;
+	nextDue = ::timeGetTime() + passWait;
+	return IsRunning() ? passWait : INFINITE;
+}
+
+extern "C" void W32sThreadsRun( DWORD ms );
+extern "C" BOOL W32sThreadsActive( void );
+
+void	CEmuThread::Wait( DWORD ms )
+{
+	// Netplay workers are coroutines (win32s/thread.cpp): run them, and do not sleep long.
+	if( W32sThreadsActive() ) {
+		W32sThreadsRun( 0 );
+		if( ms > 1 ) ms = 1;
+	}
+	if( !ms ) return;
+	MSG msg;
+	if( ::PeekMessage( &msg, NULL, 0, 0, PM_NOREMOVE ) ) return;
+	if( ms == INFINITE ) {
+		::WaitMessage();
+	} else if( !IsWin32s() ) {
+		::MsgWaitForMultipleObjects( 0, NULL, FALSE, ms, QS_ALLINPUT );
+	}
+	// Windows 3.1: PeekMessage has already let the other programs run; come back at once.
+}
+
+#endif	// VNK_W32S
+
+void	CEmuThread::DiskCommand( BYTE cmd ){
 	switch( cmd ) {
 		case	0: // Eject
 			if( g_nes->rom->GetDiskNo() > 0 ) {
@@ -563,44 +700,71 @@ static	CHAR	szMes[256];
 
 DWORD WINAPI CEmuThread::ThreadProc( LPVOID lpParam )
 {
-INT	i;
-INT	Ev;
-INT_PTR	Param, Param2;
-BOOL	bLoop = TRUE;
-BOOL	bPause = FALSE;		// Thread pause
-BOOL	bEmuPause = FALSE;	// Emulation pause
-BOOL	bThrottle = FALSE;	// Emulation throttle
-INT	nFrameSkip = 0;		// Emulation frameskip
-BOOL	bOneStep = FALSE;	// Emulation one step
-BOOL	bSleep = FALSE;		// Sleep use
+#ifdef VNK_W32S
+#define EMU_STATE static
+#else
+#define EMU_STATE
+#endif
+EMU_STATE INT	i;
+EMU_STATE INT	Ev;
+EMU_STATE INT_PTR	Param, Param2;
+EMU_STATE BOOL	bLoop = TRUE;
+EMU_STATE BOOL	bPause = FALSE;		// Thread pause
+EMU_STATE BOOL	bEmuPause = FALSE;	// Emulation pause
+EMU_STATE BOOL	bThrottle = FALSE;	// Emulation throttle
+EMU_STATE INT	nFrameSkip = 0;		// Emulation frameskip
+EMU_STATE BOOL	bOneStep = FALSE;	// Emulation one step
+EMU_STATE BOOL	bSleep = FALSE;		// Sleep use
 
-INT	frameskipno;
-double	frame_time = 0.0f;
-double	frame_period;
-DWORD	start_time, current_time, now_time;
-LONG	sleep_time;
+EMU_STATE INT	frameskipno;
+EMU_STATE double	frame_time = 0.0f;
+EMU_STATE double	frame_period;
+EMU_STATE DWORD	start_time, current_time, now_time;
+EMU_STATE LONG	sleep_time;
 
 // FPS
-INT	nFrameCount = 0;
-DWORD	dwFrameTime[32];
-DWORD	FPS = 0;
+EMU_STATE INT	nFrameCount = 0;
+EMU_STATE DWORD	dwFrameTime[32];
+EMU_STATE DWORD	FPS = 0;
 
 // Str
-CHAR	szStr[256];
+EMU_STATE CHAR	szStr[256];
 
 // Netplay
-NETEV	netev;
-INT	nNetTimeoutCount = 0;
+EMU_STATE NETEV	netev;
+EMU_STATE INT	nNetTimeoutCount = 0;
 
+#ifdef VNK_W32S
+	if( resetState ) {
+		resetState = FALSE;
+		bLoop = TRUE;
+		bPause = bEmuPause = bThrottle = bOneStep = bSleep = FALSE;
+		nFrameSkip = 0;
+		frame_time = 0.0;
+		nFrameCount = 0;
+		FPS = 0;
+		nNetTimeoutCount = 0;
+	}
+	if( !bLoop ) {
+		pendingEvents.clear();
+		return	0;
+	}
+#endif
 	while( bLoop ) {
 		try {
 			bOneStep = FALSE;
 
 			Ev = EV_NONE;
+#ifdef VNK_W32S
+			if( TakeEvent( Ev, Param, Param2 ) ) {
+#else
 			if( WAIT_OBJECT_0 == ::WaitForSingleObject(g_hEvent,0) ) {
+#endif
+#ifndef VNK_W32S
 				Ev = g_Event;
 				Param = g_EventParam;
 				Param2 = g_EventParam2;
+#endif
 			}
 
 			switch( Ev ) {
@@ -1019,6 +1183,9 @@ INT	nNetTimeoutCount = 0;
 			::SetEvent( g_hEventAccept );
 #endif
 		}
+#ifdef VNK_W32S
+		if( eventOnly ) return 1;
+#endif
 
 		if( bPause ) {
 			// イベント発生の為
@@ -1028,7 +1195,11 @@ INT	nNetTimeoutCount = 0;
 			CMainFrame::OnKeyControl();
 
 			// 呼ばないとWindowsが重くなるので(NT系以外は特に)
+#ifdef VNK_W32S
+			passWait = 20;
+#else
 			::Sleep( 20 );
+#endif
 		} else {
 			try {
 				INT	nNetBuffer = 0;
@@ -1243,11 +1414,16 @@ INT	nNetTimeoutCount = 0;
 
 				// 暇な時間待ち
 				sleep_time = (frame_time+frame_period) - (LONG)(::timeGetTime() - start_time);
+#ifdef VNK_W32S
+				// The message loop waits (Idle/Wait) instead of sleeping here.
+				passWait = (bSleep && sleep_time > 1) ? (DWORD)(sleep_time-1) : 0;
+#else
 				if( bSleep && (sleep_time > 0) ) {
 					::Sleep( sleep_time-1 );
 				} else {
 					::Sleep( 0 );
 				}
+#endif
 
 				DirectDraw.Flip();
 
@@ -1316,6 +1492,9 @@ _emulate_error:;
 #endif
 			}
 		}
+#ifdef VNK_W32S
+		return	1;	// one pass per call
+#endif
 	}
 
 	g_WaveRec.Stop();

@@ -112,6 +112,24 @@ protected:
 	CWaveData		m_EsfWaveFile[ ESF_FILE_MAX ];
 	LPDIRECTSOUNDBUFFER	m_pEsfDSBuffer[ ESF_FILE_MAX ];
 
+#ifdef VNK_W32S
+	// win32s/sound.cpp: the stream goes to waveOut in blocks of m_dwDSBlockSize bytes.
+	enum { WAVE_BLOCKS = 32 };
+	HWAVEOUT	m_hWaveOut;
+	WAVEHDR		m_WaveHeader[ WAVE_BLOCKS ];
+	LPBYTE		m_pWaveData;
+	DWORD		m_dwWaveBlocks;		// blocks in use (<= WAVE_BLOCKS)
+	DWORD		m_dwWaveQueued;		// blocks written and not yet played
+	DWORD		m_dwWaveHead;		// oldest queued block
+	DWORD		m_dwWaveTarget;		// blocks to keep queued
+	DWORD		m_dwWaveWritten;	// bytes written since the stream started
+	DWORD		m_dwWaveBlockEnd[ WAVE_BLOCKS ];	// m_dwWaveWritten after each queued block
+	BOOL		m_bWaveLocked;
+	void	WaveCollect();
+	BOOL	WaveQueue( DWORD block );
+	DWORD	WavePlayedBytes();
+#endif
+
 	// プロテクトメンバ関数
 private:
 	// プライベートメンバ変数

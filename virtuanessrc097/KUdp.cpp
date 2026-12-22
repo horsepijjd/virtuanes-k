@@ -3,6 +3,9 @@
 #include <process.h>
 #include <string.h>
 #include "KEntropy.h"
+#ifdef VNK_W32S
+#include "w32sthread.h"
+#endif
 
 namespace {
 const char magic[] = "VNU1";
