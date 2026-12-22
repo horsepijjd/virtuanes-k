@@ -7,7 +7,7 @@ so adapt the paths before using them elsewhere.
 
 | Guest | Emulator | Display | Network | Sound |
 | --- | --- | --- | --- | --- |
-| Windows for Workgroups 3.11 + Win32s 1.25a | DOSBox-X 2026.10.01 (`machine=svga_s3`, dynamic core), C: a disk image, D: a host folder | VBESVGA.DRV, 640x480 at 8/15/16/24/32 bpp, 320x240 at 8/16 bpp | none (DOSBox-X's NE2000 is not recognized by WfW) | Sound Blaster 16 |
+| Windows for Workgroups 3.11 + Win32s 1.25a | DOSBox-X 2026.10.01 (QEMU for netplay) (`machine=svga_s3`, dynamic core), C: a disk image, D: a host folder | VBESVGA.DRV, 640x480 at 8/15/16/24/32 bpp, 320x240 at 8/16 bpp | none (DOSBox-X's NE2000 is not recognized by WfW) | Sound Blaster 16 |
 | Windows NT 3.1 | QEMU 11.2, `-cpu pentium -m 64` | 800x600x65536 | NE2000, TCP/IP, host 10.0.2.2 | Sound Blaster 1.x |
 | Windows 95 RTM | QEMU 11.2, `-icount shift=4` | 640x480 | NE2000, TCP/IP | Sound Blaster 16 |
 | OS/2 Warp 4.52 WinOS/2 + Win32s 1.25a | QEMU (patched for OS/2) | SNAP 800x600x65536 | PCnet, TCP/IP | see below |
@@ -23,6 +23,7 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
   screenshot (PrintWindow) at every `shot` line, and show `AUTO.LOG`. `-Width/-Height/-Depth`
   select the VBESVGA mode, `-Pre` runs DOS commands before Windows (installing WinG), and
   `-Mapper` sets a DOSBox-X mapper file.
+- `wfwnet.ps1` does it from WfW under QEMU, whose transfer drive is a FAT image (`make-xfer.ps1`, `readxfer.ps1`).
 - `nettest-nt.ps1` hosts a netplay game with the x64 VirtuaNES-K on the host and joins it from NT 3.1.
   `w95test.ps1` does the same from Windows 95 after gameplay, a dialog and a fullscreen round trip.
   QEMU's vvfat transfer drive is read-only for the host (snapshot=on), so guest logs are read by
@@ -43,7 +44,7 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
 | Small GUI (Option > Small GUI) | yes (320x240 and 640x480) | | | |
 | WinG installed / not installed | yes / yes | | | |
 | Joystick (IBMJOY.DRV) | detected and read, see below | | | |
-| Built-in netplay against the host | no network in DOSBox-X | yes (TCP) | yes (TCP) | see below |
+| Built-in netplay against the host | yes (TCP, under QEMU: NE2000 + TCP/IP-32) | yes (TCP) | yes (TCP) | see below |
 
 Notes:
 
