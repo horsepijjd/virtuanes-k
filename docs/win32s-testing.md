@@ -33,8 +33,8 @@ nothing on Win32s, so the program also reads the key messages it receives (`W32s
 | Test | WfW 3.11 | NT 3.1 | Windows 95 | WinOS/2 |
 | --- | --- | --- | --- | --- |
 | Starts, plays Super Mario Bros. | yes | yes | yes | see below |
-| Sound (WAV capture or audible) | yes | yes | yes (1.08 M samples above 500 in 60 s) | see below |
-| Every settings dialog, cheat dialogs, launcher, ROM info, about, netplay | yes | yes | yes (Graphics, Netplay) | see below |
+| Sound (WAV capture or audible) | yes | yes (94 k samples above 500 in 57 s) | yes (1.08 M samples above 500 in 60 s) | see below |
+| Every settings dialog, cheat dialogs, launcher, ROM info, about, netplay | yes | yes (settings, joystick axis, palette, cheat dialogs, netplay) | yes (Graphics, Netplay) | see below |
 | Fullscreen in and out mid-game | yes (4 switches) | yes | yes | see below |
 | "Switch to fullscreen on ROM load" | yes | | | |
 | 256 colors windowed and fullscreen | yes | | | |
