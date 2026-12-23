@@ -11,4 +11,6 @@ For FDS, place a matching `DISKSYS.ROM` BIOS beside each player's executable. FD
 
 Choose the Windows x64, x86 or legacy x86 VC6 ZIP. Each includes the English language plug-in and the matching Kaillera client. Extract it to a writable folder and supply your own ROMs. See the included README for setup.
 
+**Windows 3.1, Windows NT 3.1 and later: the Win32s ZIP** (`windows-x86-win32s`) runs on Windows 3.1 and Windows for Workgroups 3.11 with Win32s 1.25a, WinOS/2, Windows NT 3.1, Windows 95 and every later Windows. It uses DirectDraw, DirectSound and DirectInput when Windows has them and otherwise draws with GDI (WinG when installed) and plays through waveOut, at any display depth from 256 colors and down to 320x240 (**Option > Small GUI**). Gamepads use the Windows joystick driver, and direct netplay and Kaillera (the included Win32s `KAILLERA.DLL`, with server games, P2P and krec recordings) work over Winsock 1.1. File names are 8.3: `VNESK.EXE` keeps its settings in `VNESK.INI`. This build has no netplay encryption. See `README.TXT` in the ZIP.
+
 Opt-in wolfSSL builds can use a managed CA bundle and fallback entropy when Windows providers are unavailable. Open **Encryption → Advanced** to select the fallback sources or refresh the bundle manually. Matterbridge HTTPS also uses the managed bundle when WinINet or the Windows roots are unavailable.
