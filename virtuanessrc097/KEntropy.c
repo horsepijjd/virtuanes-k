@@ -180,7 +180,9 @@ static int timing_uses_tsc;
 static jmp_buf entropy_abort;
 static DWORD entropy_deadline;
 static volatile int entropy_limited;
+#ifndef ENTROPY_LIMIT_MS
 #define ENTROPY_LIMIT_MS 120000   /* 50 s measured on Windows 95 under QEMU -icount shift=4 */
+#endif
 #endif
 
 unsigned __int64 WinNetEntropyClock(void)
