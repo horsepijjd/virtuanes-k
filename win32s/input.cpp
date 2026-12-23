@@ -9,7 +9,7 @@
 #include "DirectInput.h"
 #include "Config.h"
 
-CDirectInput::CDirectInput()
+void CDirectInput::W32s_Construct()
 {
 	m_lpDI = NULL;
 	m_lpKeyboard = NULL;
@@ -24,17 +24,12 @@ CDirectInput::CDirectInput()
 	ZEROMEMORY(m_VkToDik, sizeof(m_VkToDik));
 }
 
-CDirectInput::~CDirectInput()
-{
-	ReleaseDInput();
-}
-
-BOOL CDirectInput::AddJoystickDevice(GUID)
+BOOL CDirectInput::W32s_AddJoystickDevice(GUID)
 {
 	return FALSE;
 }
 
-BOOL CDirectInput::InitialDInput(HWND, HINSTANCE)
+BOOL CDirectInput::W32s_InitialDInput(HWND, HINSTANCE)
 {
 	// Scan codes of the main keyboard block come from the keyboard driver; keys whose DIK_ code
 	// has the extended bit (0x80) cannot be told apart by MapVirtualKey on Windows 3.1.
@@ -89,15 +84,15 @@ BOOL CDirectInput::InitialDInput(HWND, HINSTANCE)
 	return TRUE;
 }
 
-void CDirectInput::ReleaseDInput()
+void CDirectInput::W32s_ReleaseDInput()
 {
 	ZEROMEMORY(m_lpJoystick, sizeof(m_lpJoystick));
 	m_nJoystickNum = 0;
 	m_bInitialized = FALSE;
 }
 
-void CDirectInput::Acquire() {}
-void CDirectInput::Unacquire() {}
+void CDirectInput::W32s_Acquire() {}
+void CDirectInput::W32s_Unacquire() {}
 
 // Keys seen as WM_KEYDOWN/WM_KEYUP in the message loop (W32sInputMessage). Posted key messages,
 // which do not change GetKeyboardState, count too; cleared when the program is not active.
@@ -131,7 +126,7 @@ static LONG Scale(UINT value, UINT low, UINT high)
 	return (LONG)(((double)(value - low) / (double)(high - low)) * 20000.0 - 10000.0);
 }
 
-void CDirectInput::Poll()
+void CDirectInput::W32s_Poll()
 {
 	ZEROMEMORY(m_Sw, sizeof(m_Sw));
 	if (!m_bInitialized) return;

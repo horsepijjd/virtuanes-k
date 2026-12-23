@@ -14,6 +14,8 @@
 #include <string.h>
 #include <stdlib.h>
 
+extern "C" void W32sTrace(const char*, ...);
+
 namespace {
 
 HWND g_window = NULL;
@@ -88,8 +90,6 @@ BYTE* Scratch(DWORD size)
 }
 
 #define UNSUPPORTED { return DDERR_UNSUPPORTED; }
-
-extern "C" void W32sTrace(const char*, ...);
 
 // ---- WinG ----------------------------------------------------------------------------------
 // When WING32.DLL is installed (WinG 1.0 for Win32s, Windows NT and Windows 95), 8-bit frames go
@@ -797,8 +797,38 @@ public:
 
 }
 
-extern "C" HRESULT WINAPI DirectDrawCreateEx(GUID*, LPVOID* out, REFIID, IUnknown*)
+// DirectX is used when the system has it (Windows 95 with DirectX, NT 4 and later): the real
+// DirectDrawCreateEx from DDRAW.DLL, loaded at run time so the program still loads on Win32s and
+// NT 3.1. "[Win32s] DirectX=0" in VNESK.INI (Option > Use DirectX) keeps the GDI/WinG path.
+bool g_realDirectDraw = false;
+
+bool W32sDirectXAllowed()
 {
+	if ((GetVersion() & 0x80000000UL) && LOBYTE(LOWORD(GetVersion())) == 3) return false;   // Win32s
+	char path[MAX_PATH];
+	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
+	while (n && path[n - 1] != '\\') --n;
+	lstrcpyA(path + n, "VNESK.INI");
+	return GetPrivateProfileIntA("Win32s", "DirectX", 1, path) != 0;
+}
+
+extern "C" HRESULT WINAPI DirectDrawCreateEx(GUID* guid, LPVOID* out, REFIID iid, IUnknown* outer)
+{
+	if (W32sDirectXAllowed()) {
+		typedef HRESULT (WINAPI* Create)(GUID*, LPVOID*, REFIID, IUnknown*);
+		UINT mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
+		HMODULE dll = LoadLibraryA("DDRAW.DLL");
+		SetErrorMode(mode);
+		Create create = dll ? (Create)GetProcAddress(dll, "DirectDrawCreateEx") : NULL;
+		if (create && create(guid, out, iid, outer) == DD_OK && *out) {
+			g_realDirectDraw = true;
+			W32sTrace("video: DirectDraw (DDRAW.DLL)");
+			return DD_OK;
+		}
+		W32sTrace("video: DirectDraw not available (%s), using GDI", dll ? "DirectDrawCreateEx failed" : "no DDRAW.DLL");
+		if (dll) FreeLibrary(dll);
+	}
+	g_realDirectDraw = false;
 	*out = static_cast<IDirectDraw7*>(new DirectDraw);
 	return DD_OK;
 }

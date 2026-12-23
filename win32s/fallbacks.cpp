@@ -12,6 +12,8 @@ extern "C" void W32sTrace(const char* format, ...);
 // dialog units, so the whole layout shrinks with the font. Without the key it is on when the
 // screen is smaller than 640x480. Child dialogs (tab pages) use their parent's size.
 static const UINT ID_W32S_SMALLGUI = 0x9F70;
+static const UINT ID_W32S_DIRECTX = 0x9F71;   // Option > Use DirectX ([Win32s] DirectX, read at start-up)
+static bool IsWin32s() { return (GetVersion() & 0x80000000UL) && LOBYTE(LOWORD(GetVersion())) == 3; }
 static int smallGui = -1;
 static WORD childPoints = 0;
 
@@ -203,9 +205,22 @@ static LRESULT CALLBACK SmallGuiMainProc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 			if (GetMenuState(popup, ID_W32S_SMALLGUI, MF_BYCOMMAND) == (UINT)-1) {
 				AppendMenuA(popup, MF_SEPARATOR, 0, NULL);
 				AppendMenuA(popup, MF_STRING, ID_W32S_SMALLGUI, "Small GUI (320x240)");
+				if (!IsWin32s()) AppendMenuA(popup, MF_STRING, ID_W32S_DIRECTX, "Use DirectX (after a restart)");
 			}
 			CheckMenuItem(popup, ID_W32S_SMALLGUI, MF_BYCOMMAND | (W32sSmallGui() ? MF_CHECKED : MF_UNCHECKED));
+			if (!IsWin32s()) {
+				char ini[MAX_PATH];
+				IniPath(ini);
+				CheckMenuItem(popup, ID_W32S_DIRECTX, MF_BYCOMMAND | (GetPrivateProfileIntA("Win32s", "DirectX", 1, ini) ? MF_CHECKED : MF_UNCHECKED));
+			}
 		}
+	} else if (msg == WM_COMMAND && LOWORD(wp) == ID_W32S_DIRECTX) {
+		char ini[MAX_PATH];
+		IniPath(ini);
+		bool on = !GetPrivateProfileIntA("Win32s", "DirectX", 1, ini);
+		WritePrivateProfileStringA("Win32s", "DirectX", on ? "1" : "0", ini);
+		MessageBoxA(w, on ? "DirectX will be used after VirtuaNES-K is restarted." : "GDI/WinG and waveOut will be used after VirtuaNES-K is restarted.", "VirtuaNES-K", MB_OK | MB_ICONINFORMATION);
+		return 0;
 	} else if (msg == WM_COMMAND && LOWORD(wp) == ID_W32S_SMALLGUI) {
 		SetSmallGui(!W32sSmallGui());
 		W32sTrace("small GUI: %s", W32sSmallGui() ? "on" : "off");

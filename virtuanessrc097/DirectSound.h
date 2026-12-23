@@ -125,6 +125,29 @@ protected:
 	DWORD		m_dwWaveWritten;	// bytes written since the stream started
 	DWORD		m_dwWaveBlockEnd[ WAVE_BLOCKS ];	// m_dwWaveWritten after each queued block
 	BOOL		m_bWaveLocked;
+	// DirectSound when the system has it (DirectSound.cpp), waveOut otherwise (W32s_*, win32s/sound.cpp).
+	BOOL	m_bDirectX;
+	void	W32s_Construct();
+	BOOL	W32s_InitialDSound( HWND hWnd );
+	void	W32s_ReleaseDSound();
+	BOOL	W32s_InitialBuffer();
+	void	W32s_ReleaseBuffer();
+	BOOL	W32s_SetSamplingRate( DWORD rate, DWORD bits );
+	void	W32s_GetSamplingRate( DWORD& rate, DWORD& bits );
+	void	W32s_StreamPlay();
+	void	W32s_StreamStop();
+	void	W32s_StreamPause();
+	void	W32s_StreamResume();
+	BOOL	W32s_GetStreamLockPosition( LPDWORD lpdwStart, LPDWORD lpdwSize );
+	BOOL	W32s_StreamLock( DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* lplpvPtr1, LPDWORD lpdwBytes1, LPVOID* lplpvPtr2, LPDWORD lpdwBytes2, DWORD dwFlags );
+	BOOL	W32s_StreamUnlock( LPVOID lpvPtr1, DWORD dwBytes1, LPVOID lpvPtr2, DWORD dwBytes2 );
+	BOOL	W32s_LoadEsf( LPCSTR szFileName, INT no );
+	BOOL	W32s_EsfPlay( INT no );
+	BOOL	W32s_EsfPlayLoop( INT no );
+	BOOL	W32s_EsfStop( INT no );
+	void	W32s_EsfAllStop();
+	BOOL	W32s_CreateESFBuffer( INT no, WAVEFORMATEX* pwfex, LPVOID pData, DWORD dwSize );
+	void	W32s_ReleaseEsfBuffer();
 	void	WaveCollect();
 	BOOL	WaveQueue( DWORD block );
 	DWORD	WavePlayedBytes();

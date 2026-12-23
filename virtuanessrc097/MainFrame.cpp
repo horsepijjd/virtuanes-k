@@ -2428,6 +2428,9 @@ WNDCMD	CMainFrame::OnFullScreen( WNDCMDPARAM )
 	DirectDraw.EndDisplayChange();
 
 	if( !Config.general.bScreenMode ) {
+		// 32-bit DirectDraw on Windows 10/11 leaves the window at the full-screen size when the
+		// display mode is restored after the placement above: restore the placement again.
+		::SetWindowPlacement( m_hWnd, &m_WindowPlacement );
 		if( m_LauncherDlg.m_hWnd && ::IsWindow(m_LauncherDlg.m_hWnd) ) {
 			::SetWindowPos( m_LauncherDlg.m_hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE );
 		}

@@ -10,6 +10,27 @@ CDirectInput	DirectInput;
 
 #ifndef VNK_W32S
 #define	COMUSE	TRUE
+#else
+// Win32s build: DINPUT.DLL (DirectInput 7, as in the VC6 original) is loaded at run time; win32s/input.cpp (keyboard state and the
+// multimedia joystick API) is used where there is none.
+#define	COMUSE	FALSE
+bool W32sDirectXAllowed();
+static HRESULT WINAPI W32sDirectInputCreateEx( HINSTANCE inst, DWORD version, REFIID iid, LPVOID* out, LPUNKNOWN outer )
+{
+	typedef HRESULT (WINAPI* Create)( HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN );
+	static Create create = NULL;
+	static BOOL tried = FALSE;
+	if( !tried ) {
+		tried = TRUE;
+		UINT mode = ::SetErrorMode( SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS );
+		HMODULE dll = ::LoadLibraryA( "DINPUT.DLL" );
+		::SetErrorMode( mode );
+		if( dll ) create = (Create)::GetProcAddress( dll, "DirectInputCreateEx" );
+	}
+	*out = NULL;
+	return create ? create( inst, version, iid, out, outer ) : DIERR_NOTINITIALIZED;
+}
+#define	DirectInputCreateEx	W32sDirectInputCreateEx
 #endif
 
 //
@@ -105,10 +126,12 @@ LPSTR	CDirectInput::DIKeyDirTable2[] = {
 // 構築/消滅
 //////////////////////////////////////////////////////////////////////
 
-#ifndef VNK_W32S
-// The Win32s build has its own versions of these in win32s/input.cpp.
 CDirectInput::CDirectInput()
 {
+#ifdef VNK_W32S
+	m_bDirectX = FALSE;
+	W32s_Construct();
+#endif
 	m_lpDI          = NULL;
 	m_lpKeyboard    = NULL;
 
@@ -152,6 +175,9 @@ BOOL CALLBACK CDirectInput::DIEnumDevicesCallback( LPDIDEVICEINSTANCE lpddi, LPV
 // ジョイスティックデバイスオブジェクトの作成
 BOOL	CDirectInput::AddJoystickDevice( GUID deviceguid )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_AddJoystickDevice(deviceguid);
+#endif
 #if DIRECTINPUT_VERSION >= 0x0800
 	LPDIRECTINPUTDEVICE8 lpDIDev;
 	if (m_lpDI->CreateDevice(deviceguid, &lpDIDev, NULL) != DI_OK) {
@@ -240,6 +266,10 @@ DEBUGOUT( "Instance Name:%s\n", didins.tszInstanceName );
 // DirectInputオブジェクト／デバイスオブジェクトの構築
 BOOL	CDirectInput::InitialDInput(HWND hWnd, HINSTANCE hInst)
 {
+#ifdef VNK_W32S
+	m_bDirectX = W32sDirectXAllowed();
+	if( !m_bDirectX ) return W32s_InitialDInput( hWnd, hInst );
+#endif
 	try {
 		// CDirectInputオブジェクトの作成
 #if DIRECTINPUT_VERSION >= 0x0800
@@ -304,6 +334,12 @@ BOOL	CDirectInput::InitialDInput(HWND hWnd, HINSTANCE hInst)
 		}
 	} catch( char *str ) {
 		ReleaseDInput();
+#ifdef VNK_W32S
+		// No usable DirectInput: keyboard state and the multimedia joystick API.
+		m_bDirectX = FALSE;
+		W32S_TRACE(("input: %s, using the keyboard state and joyGetPos", str));
+		return W32s_InitialDInput( hWnd, hInst );
+#endif
 
 		MessageBox( hWnd, str, "ERROR", MB_ICONERROR|MB_OK );
 
@@ -315,6 +351,9 @@ BOOL	CDirectInput::InitialDInput(HWND hWnd, HINSTANCE hInst)
 
 void	CDirectInput::ReleaseDInput()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_ReleaseDInput(); return; }
+#endif
 	for( INT i = 0; i < DIJOYSTICK_MAX; i++ ) {
 		RELEASE( m_lpJoystick[i] );
 	}
@@ -335,6 +374,9 @@ void	CDirectInput::ReleaseDInput()
 // 入力フォーカスを取得
 void	CDirectInput::Acquire()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_Acquire(); return; }
+#endif
 	if( !m_lpDI )
 		return;
 	if( m_lpKeyboard )
@@ -349,6 +391,9 @@ void	CDirectInput::Acquire()
 // 入力フォーカスを開放
 void	CDirectInput::Unacquire()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_Unacquire(); return; }
+#endif
 	if( !m_lpDI )
 		return;
 	if( m_lpKeyboard )
@@ -363,6 +408,9 @@ void	CDirectInput::Unacquire()
 // データポーリング
 void	CDirectInput::Poll()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_Poll(); return; }
+#endif
 DIJOYSTATE	js;
 
 	ZEROMEMORY( m_Sw, sizeof(m_Sw) );
@@ -464,8 +512,6 @@ DIJOYSTATE	js;
 		}
 	}
 }
-
-#endif
 
 LPCSTR	CDirectInput::SearchKeyName( INT key )
 {

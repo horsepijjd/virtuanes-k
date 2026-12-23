@@ -93,6 +93,15 @@ protected:
 	UINT	m_JoyID[DIJOYSTICK_MAX];
 	JOYCAPS	m_JoyCaps[DIJOYSTICK_MAX];
 	BYTE	m_VkToDik[256][2];
+	// DirectInput when the system has it (DirectInput.cpp), USER/WINMM otherwise (W32s_*, win32s/input.cpp).
+	BOOL	m_bDirectX;
+	void	W32s_Construct();
+	BOOL	W32s_InitialDInput( HWND hWnd, HINSTANCE hInst );
+	void	W32s_ReleaseDInput();
+	void	W32s_Acquire();
+	void	W32s_Unacquire();
+	void	W32s_Poll();
+	BOOL	W32s_AddJoystickDevice( GUID deviceguid );
 #endif
 
 	// プロテクトメンバ関数

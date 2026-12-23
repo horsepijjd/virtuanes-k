@@ -10,7 +10,7 @@
 #include "DebugOut.h"
 #include "DirectSound.h"
 
-CDirectSound::CDirectSound()
+void CDirectSound::W32s_Construct()
 {
 	m_lpDS = NULL;
 	m_lpDSPrimary = NULL;
@@ -30,26 +30,21 @@ CDirectSound::CDirectSound()
 	ZeroMemory(m_WaveHeader, sizeof(m_WaveHeader));
 }
 
-CDirectSound::~CDirectSound()
-{
-	ReleaseDSound();
-}
-
-BOOL CDirectSound::InitialDSound(HWND hWnd)
+BOOL CDirectSound::W32s_InitialDSound(HWND hWnd)
 {
 	m_hWnd = hWnd;
 	// Succeeds without a wave device: the emulator then runs silently.
 	return TRUE;
 }
 
-void CDirectSound::ReleaseDSound()
+void CDirectSound::W32s_ReleaseDSound()
 {
 	ReleaseEsfBuffer();
 	ReleaseBuffer();
 	m_hWnd = NULL;
 }
 
-BOOL CDirectSound::InitialBuffer()
+BOOL CDirectSound::W32s_InitialBuffer()
 {
 	ReleaseBuffer();
 	if (!waveOutGetNumDevs()) { W32sTrace("no wave output device"); return TRUE; }
@@ -93,7 +88,7 @@ BOOL CDirectSound::InitialBuffer()
 	return TRUE;
 }
 
-void CDirectSound::ReleaseBuffer()
+void CDirectSound::W32s_ReleaseBuffer()
 {
 	StreamStop();
 	if (m_hWaveOut) {
@@ -111,7 +106,7 @@ void CDirectSound::ReleaseBuffer()
 	m_dwWaveQueued = m_dwWaveHead = 0;
 }
 
-BOOL CDirectSound::SetSamplingRate(DWORD rate, DWORD bits)
+BOOL CDirectSound::W32s_SetSamplingRate(DWORD rate, DWORD bits)
 {
 	for (INT i = 0; m_SampleRateTable[i].Rate != 0; i++) {
 		if (m_SampleRateTable[i].Rate == rate && m_SampleRateTable[i].Bits == bits) {
@@ -123,7 +118,7 @@ BOOL CDirectSound::SetSamplingRate(DWORD rate, DWORD bits)
 	return FALSE;
 }
 
-void CDirectSound::GetSamplingRate(DWORD& rate, DWORD& bits)
+void CDirectSound::W32s_GetSamplingRate(DWORD& rate, DWORD& bits)
 {
 	rate = m_SampleRate.Rate;
 	bits = m_SampleRate.Bits;
@@ -182,7 +177,7 @@ BOOL CDirectSound::WaveQueue(DWORD block)
 static bool wantStream = false;
 static DWORD lastOpenTry = 0;
 
-void CDirectSound::StreamPlay()
+void CDirectSound::W32s_StreamPlay()
 {
 	wantStream = true;
 	if (!m_hWaveOut && waveOutGetNumDevs()) { lastOpenTry = timeGetTime(); InitialBuffer(); wantStream = true; }
@@ -196,7 +191,7 @@ void CDirectSound::StreamPlay()
 	WaveQueue(0);
 }
 
-void CDirectSound::StreamStop()
+void CDirectSound::W32s_StreamStop()
 {
 	wantStream = false;
 	if (!m_hWaveOut || !m_bStreamPlay) return;
@@ -210,21 +205,21 @@ void CDirectSound::StreamStop()
 	m_dwWaveQueued = m_dwWaveHead = 0;
 }
 
-void CDirectSound::StreamPause()
+void CDirectSound::W32s_StreamPause()
 {
 	if (!m_hWaveOut || !m_bStreamPlay || m_bStreamPause) return;
 	m_bStreamPause = TRUE;
 	waveOutPause(m_hWaveOut);
 }
 
-void CDirectSound::StreamResume()
+void CDirectSound::W32s_StreamResume()
 {
 	if (!m_hWaveOut || !m_bStreamPlay || !m_bStreamPause) return;
 	m_bStreamPause = FALSE;
 	waveOutRestart(m_hWaveOut);
 }
 
-BOOL CDirectSound::GetStreamLockPosition(LPDWORD lpdwStart, LPDWORD lpdwSize)
+BOOL CDirectSound::W32s_GetStreamLockPosition(LPDWORD lpdwStart, LPDWORD lpdwSize)
 {
 	if (!m_hWaveOut && wantStream && waveOutGetNumDevs() && timeGetTime() - lastOpenTry > 2000) {
 		lastOpenTry = timeGetTime();
@@ -241,7 +236,7 @@ BOOL CDirectSound::GetStreamLockPosition(LPDWORD lpdwStart, LPDWORD lpdwSize)
 	return TRUE;
 }
 
-BOOL CDirectSound::StreamLock(DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* lplpvPtr1, LPDWORD lpdwBytes1, LPVOID* lplpvPtr2, LPDWORD lpdwBytes2, DWORD)
+BOOL CDirectSound::W32s_StreamLock(DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* lplpvPtr1, LPDWORD lpdwBytes1, LPVOID* lplpvPtr2, LPDWORD lpdwBytes2, DWORD)
 {
 	if (!m_pWaveData || dwWriteCursor + dwWriteBytes > m_dwDSBufferSize) return FALSE;
 	*lplpvPtr1 = m_pWaveData + dwWriteCursor;
@@ -252,7 +247,7 @@ BOOL CDirectSound::StreamLock(DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* l
 	return TRUE;
 }
 
-BOOL CDirectSound::StreamUnlock(LPVOID lpvPtr1, DWORD, LPVOID, DWORD)
+BOOL CDirectSound::W32s_StreamUnlock(LPVOID lpvPtr1, DWORD, LPVOID, DWORD)
 {
 	if (!m_bWaveLocked) return FALSE;
 	m_bWaveLocked = FALSE;
@@ -261,13 +256,13 @@ BOOL CDirectSound::StreamUnlock(LPVOID lpvPtr1, DWORD, LPVOID, DWORD)
 }
 
 // External sound files (some Famicom titles) need a second stream: not available here.
-BOOL CDirectSound::LoadEsf(LPCSTR, INT) { return FALSE; }
-BOOL CDirectSound::EsfPlay(INT) { return FALSE; }
-BOOL CDirectSound::EsfPlayLoop(INT) { return FALSE; }
-BOOL CDirectSound::EsfStop(INT) { return FALSE; }
-void CDirectSound::EsfAllStop() {}
-BOOL CDirectSound::CreateESFBuffer(INT, WAVEFORMATEX*, LPVOID, DWORD) { return FALSE; }
-void CDirectSound::ReleaseEsfBuffer()
+BOOL CDirectSound::W32s_LoadEsf(LPCSTR, INT) { return FALSE; }
+BOOL CDirectSound::W32s_EsfPlay(INT) { return FALSE; }
+BOOL CDirectSound::W32s_EsfPlayLoop(INT) { return FALSE; }
+BOOL CDirectSound::W32s_EsfStop(INT) { return FALSE; }
+void CDirectSound::W32s_EsfAllStop() {}
+BOOL CDirectSound::W32s_CreateESFBuffer(INT, WAVEFORMATEX*, LPVOID, DWORD) { return FALSE; }
+void CDirectSound::W32s_ReleaseEsfBuffer()
 {
 	for (INT i = 0; i < ESF_FILE_MAX; i++) m_EsfWaveFile[i].Free();
 }

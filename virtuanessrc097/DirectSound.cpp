@@ -9,6 +9,27 @@ CDirectSound	DirectSound;
 
 #ifndef VNK_W32S
 #define	COMUSE	TRUE
+#else
+// Win32s build: DSOUND.DLL is loaded at run time, so the program also starts where there is none
+// (Win32s, Windows NT 3.1, Windows 95 without DirectX); win32s/sound.cpp (waveOut) is used there.
+#define	COMUSE	FALSE
+bool W32sDirectXAllowed();
+static HRESULT WINAPI W32sDirectSoundCreate( LPGUID guid, LPDIRECTSOUND* ds, LPUNKNOWN outer )
+{
+	typedef HRESULT (WINAPI* Create)( LPGUID, LPDIRECTSOUND*, LPUNKNOWN );
+	static Create create = NULL;
+	static BOOL tried = FALSE;
+	if( !tried ) {
+		tried = TRUE;
+		UINT mode = ::SetErrorMode( SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS );
+		HMODULE dll = ::LoadLibraryA( "DSOUND.DLL" );
+		::SetErrorMode( mode );
+		if( dll ) create = (Create)::GetProcAddress( dll, "DirectSoundCreate" );
+	}
+	*ds = NULL;
+	return create ? create( guid, ds, outer ) : DSERR_NODRIVER;
+}
+#define	DirectSoundCreate	W32sDirectSoundCreate
 #endif
 
 //
@@ -171,10 +192,12 @@ INT	CDirectSound::m_BufferSizeTable[] = {
 	2, 3, 4, 5, 6, 7, 8, 9, 10, 0
 };
 
-#ifndef VNK_W32S
-// The Win32s build has its own waveOut implementation of these in win32s/sound.cpp.
 CDirectSound::CDirectSound()
 {
+#ifdef VNK_W32S
+	m_bDirectX = FALSE;
+	W32s_Construct();
+#endif
 	m_lpDS        = NULL;
 	m_lpDSPrimary = NULL;
 	m_lpDSStream  = NULL;
@@ -218,6 +241,10 @@ DSBUFFERDESC	dsbdesc;
 
 	m_hWnd = hWnd;
 
+#ifdef VNK_W32S
+	m_bDirectX = W32sDirectXAllowed();
+	if( !m_bDirectX ) return W32s_InitialDSound( hWnd );
+#endif
 	try {
 		// DirectSoundオブジェクトの作成
 #if	!COMUSE
@@ -255,6 +282,12 @@ DSBUFFERDESC	dsbdesc;
 			throw	"CDirectSound:CreateSoundBuffer failed.";
 	} catch( char *str ) {
 		ReleaseDSound();
+#ifdef VNK_W32S
+		// No usable DirectSound: waveOut.
+		m_bDirectX = FALSE;
+		W32S_TRACE(("sound: %s, using waveOut", str));
+		return W32s_InitialDSound( hWnd );
+#endif
 		::MessageBox( hWnd, str, "ERROR", MB_ICONERROR|MB_OK );
 
 		return	FALSE;
@@ -266,6 +299,9 @@ DSBUFFERDESC	dsbdesc;
 // DirectSoundの開放
 void	CDirectSound::ReleaseDSound()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_ReleaseDSound(); return; }
+#endif
 	ReleaseEsfBuffer();
 	ReleaseBuffer();
 	// DirectSoundオブジェクトの開放
@@ -283,6 +319,9 @@ void	CDirectSound::ReleaseDSound()
 // DirectSoundバッファの作成
 BOOL	CDirectSound::InitialBuffer()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_InitialBuffer();
+#endif
 DSBUFFERDESC	dsbdesc;
 WAVEFORMATEX	pcmwf;
 
@@ -346,6 +385,9 @@ WAVEFORMATEX	pcmwf;
 // DirectSoundバッファの開放
 void	CDirectSound::ReleaseBuffer()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_ReleaseBuffer(); return; }
+#endif
 	StreamStop();
 	RELEASE( m_lpDSStream );
 }
@@ -353,6 +395,9 @@ void	CDirectSound::ReleaseBuffer()
 // サンプリングレートの設定
 BOOL	CDirectSound::SetSamplingRate( DWORD rate, DWORD bits )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_SetSamplingRate(rate, bits);
+#endif
 INT	i;
 
 	i = 0;
@@ -371,6 +416,9 @@ INT	i;
 // サンプリングレートの取得
 void	CDirectSound::GetSamplingRate( DWORD& rate, DWORD& bits )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_GetSamplingRate(rate, bits); return; }
+#endif
 	rate = m_SampleRate.Rate;
 	bits = m_SampleRate.Bits;
 }
@@ -378,6 +426,9 @@ void	CDirectSound::GetSamplingRate( DWORD& rate, DWORD& bits )
 // ストリーミング再生
 void	CDirectSound::StreamPlay()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_StreamPlay(); return; }
+#endif
 	if( !m_lpDS || !m_lpDSStream )
 		return;
 
@@ -403,6 +454,9 @@ void	CDirectSound::StreamPlay()
 // ストリーミング停止
 void	CDirectSound::StreamStop()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_StreamStop(); return; }
+#endif
 	if( !m_lpDS || !m_lpDSStream )
 		return;
 
@@ -424,6 +478,9 @@ void	CDirectSound::StreamStop()
 // ストリーミングポーズ
 void	CDirectSound::StreamPause()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_StreamPause(); return; }
+#endif
 //	DEBUGOUT( "CDirectSound::StreamPause\n" );
 
 	if( !m_lpDS || !m_lpDSStream )
@@ -440,6 +497,9 @@ void	CDirectSound::StreamPause()
 // ストリーミングレジューム
 void	CDirectSound::StreamResume()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_StreamResume(); return; }
+#endif
 //	DEBUGOUT( "CDirectSound::StreamResume\n" );
 
 	if( !m_lpDS || !m_lpDSStream )
@@ -456,6 +516,9 @@ void	CDirectSound::StreamResume()
 // ストリーミング
 BOOL	CDirectSound::GetStreamLockPosition( LPDWORD lpdwStart, LPDWORD lpdwSize )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_GetStreamLockPosition(lpdwStart, lpdwSize);
+#endif
 static	BOOL	bLockHalf = FALSE;
 DWORD	dwPlayPos, dwWritePos;
 
@@ -475,6 +538,9 @@ DWORD	dwPlayPos, dwWritePos;
 
 BOOL	CDirectSound::StreamLock( DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* lplpvPtr1, LPDWORD lpdwBytes1, LPVOID* lplpvPtr2, LPDWORD lpdwBytes2, DWORD dwFlags )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_StreamLock(dwWriteCursor, dwWriteBytes, lplpvPtr1, lpdwBytes1, lplpvPtr2, lpdwBytes2, dwFlags);
+#endif
 	if( m_lpDSStream->Lock( dwWriteCursor, dwWriteBytes, lplpvPtr1, lpdwBytes1, lplpvPtr2, lpdwBytes2, dwFlags ) == DS_OK )
 		return	TRUE;
 	return	FALSE;
@@ -482,6 +548,9 @@ BOOL	CDirectSound::StreamLock( DWORD dwWriteCursor, DWORD dwWriteBytes, LPVOID* 
 
 BOOL	CDirectSound::StreamUnlock( LPVOID lpvPtr1, DWORD dwBytes1, LPVOID lpvPtr2, DWORD dwBytes2 )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_StreamUnlock(lpvPtr1, dwBytes1, lpvPtr2, dwBytes2);
+#endif
 	if( m_lpDSStream->Unlock( lpvPtr1, dwBytes1, lpvPtr2, dwBytes2 ) == DS_OK )
 		return	TRUE;
 	return	FALSE;
@@ -489,6 +558,9 @@ BOOL	CDirectSound::StreamUnlock( LPVOID lpvPtr1, DWORD dwBytes1, LPVOID lpvPtr2,
 
 BOOL	CDirectSound::LoadEsf( LPCSTR szFileName, INT no )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_LoadEsf(szFileName, no);
+#endif
 	if( no < 0 || no > ESF_FILE_MAX-1 )
 		return	FALSE;
 
@@ -503,6 +575,9 @@ DEBUGOUT( "CDirectSound::LoadEsf error. [%s]\n", szFileName );
 
 BOOL	CDirectSound::EsfPlay( INT no )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_EsfPlay(no);
+#endif
 	if( !m_lpDS )
 		return	FALSE;
 
@@ -522,6 +597,9 @@ BOOL	CDirectSound::EsfPlay( INT no )
 
 BOOL	CDirectSound::EsfPlayLoop( INT no )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_EsfPlayLoop(no);
+#endif
 	if( !m_lpDS )
 		return	FALSE;
 
@@ -549,6 +627,9 @@ BOOL	CDirectSound::EsfPlayLoop( INT no )
 
 BOOL	CDirectSound::EsfStop( INT no )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_EsfStop(no);
+#endif
 	if( !m_lpDS )
 		return	FALSE;
 
@@ -563,6 +644,9 @@ BOOL	CDirectSound::EsfStop( INT no )
 
 void	CDirectSound::EsfAllStop()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_EsfAllStop(); return; }
+#endif
 	if( !m_lpDS )
 		return;
 
@@ -573,6 +657,9 @@ void	CDirectSound::EsfAllStop()
 
 BOOL	CDirectSound::CreateESFBuffer( INT no, WAVEFORMATEX* pwfex, LPVOID pData, DWORD dwSize )
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) return W32s_CreateESFBuffer(no, pwfex, pData, dwSize);
+#endif
 DSBUFFERDESC	dsbdesc;
 LPVOID	lpPtr0, lpPtr1;
 DWORD	dwBytes0, dwBytes1;
@@ -607,6 +694,9 @@ DWORD	dwBytes0, dwBytes1;
 
 void	CDirectSound::ReleaseEsfBuffer()
 {
+#ifdef VNK_W32S
+	if( !m_bDirectX ) { W32s_ReleaseEsfBuffer(); return; }
+#endif
 	EsfAllStop();
 
 	for( INT i = 0; i < ESF_FILE_MAX; i++ ) {
@@ -614,5 +704,4 @@ void	CDirectSound::ReleaseEsfBuffer()
 		m_EsfWaveFile[i].Free();
 	}
 }
-#endif
 
