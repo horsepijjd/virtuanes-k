@@ -490,6 +490,11 @@ typedef HRESULT(WINAPI * DIRECTDRAWCREATEEX)( GUID*, VOID**, REFIID, IUnknown* )
 	} catch( char *str ) {
 		m_DisplayModeNum = 0;
 		RELEASE( m_lpDD );
+#ifdef VNK_W32S
+		// DirectDraw is there but fails: the GDI renderer instead of an error (win32s/ddraw.cpp).
+		bool W32sUseGdiDirectDraw( const char* reason );
+		if( W32sUseGdiDirectDraw( str ) ) return InitialDDraw( hWnd );
+#endif
 		::MessageBox( hWnd, str, "ERROR", MB_ICONERROR|MB_OK );
 
 		return	FALSE;
@@ -573,7 +578,17 @@ DDBLTFX		ddbltfx;
 				if( m_lpDD->SetDisplayMode( m_dwDisplayWidth, m_dwDisplayHeight,
 							    m_dwDisplayDepth, 0,
 								DDSDM_STANDARDVGAMODE ) != DD_OK ) {
-					throw	"CDirectDraw:SetDisplayMode failed.";
+					// Modern Windows refuses some old modes (e.g. 8 bits per pixel): use the desktop's mode.
+					DDSURFACEDESC2	desktop;
+					ZEROMEMORY( &desktop, sizeof(desktop) );
+					desktop.dwSize = sizeof(desktop);
+					if( m_lpDD->GetDisplayMode( &desktop ) != DD_OK ||
+					    m_lpDD->SetDisplayMode( desktop.dwWidth, desktop.dwHeight, desktop.ddpfPixelFormat.dwRGBBitCount, 0, 0 ) != DD_OK )
+						throw	"CDirectDraw:SetDisplayMode failed.";
+					m_dwDisplayWidth  = desktop.dwWidth;
+					m_dwDisplayHeight = desktop.dwHeight;
+					m_dwDisplayDepth  = desktop.ddpfPixelFormat.dwRGBBitCount;
+					m_dwDisplayRate   = 0;
 				} else {
 					m_dwDisplayRate = 0;
 				}
@@ -794,6 +809,14 @@ DDBLTFX		ddbltfx;
 		m_bDeltaUpdate = TRUE;
 	} catch( char *str ) {
 		ReleaseSurface();
+#ifdef VNK_W32S
+		bool W32sUseGdiDirectDraw( const char* reason );
+		if( W32sUseGdiDirectDraw( str ) ) {
+			HWND hWnd = m_hWnd;
+			ReleaseDDraw();
+			return InitialDDraw( hWnd ) && InitialSurface( bScreenMode );
+		}
+#endif
 
 //		DEBUGOUT( "%s\n", str );
 		::MessageBox( m_hWnd, str, "ERROR", MB_ICONERROR|MB_OK );

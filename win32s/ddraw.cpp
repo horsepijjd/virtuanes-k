@@ -801,6 +801,17 @@ public:
 // DirectDrawCreateEx from DDRAW.DLL, loaded at run time so the program still loads on Win32s and
 // NT 3.1. "[Win32s] DirectX=0" in VNESK.INI (Option > Use DirectX) keeps the GDI/WinG path.
 bool g_realDirectDraw = false;
+static bool g_forceGdi = false;   // DirectDraw failed once: GDI from then on
+
+// Called by DirectDraw.cpp when the real DirectDraw fails to initialize: switch to GDI and retry.
+bool W32sUseGdiDirectDraw(const char* reason)
+{
+	if (!g_realDirectDraw || g_forceGdi) return false;
+	W32sTrace("video: %s, using GDI", reason);
+	g_forceGdi = true;
+	g_realDirectDraw = false;
+	return true;
+}
 
 bool W32sDirectXAllowed()
 {
@@ -814,7 +825,7 @@ bool W32sDirectXAllowed()
 
 extern "C" HRESULT WINAPI DirectDrawCreateEx(GUID* guid, LPVOID* out, REFIID iid, IUnknown* outer)
 {
-	if (W32sDirectXAllowed()) {
+	if (W32sDirectXAllowed() && !g_forceGdi) {
 		typedef HRESULT (WINAPI* Create)(GUID*, LPVOID*, REFIID, IUnknown*);
 		UINT mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
 		HMODULE dll = LoadLibraryA("DDRAW.DLL");
