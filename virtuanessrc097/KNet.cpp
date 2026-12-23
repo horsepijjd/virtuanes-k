@@ -599,9 +599,16 @@ bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privat
     if (!tls.session) return false;
     if (!server && options) {
         // Offer preferred shares first. The server may request any other allowed group.
+#ifdef VNK_W32S
+        // No key shares in the ClientHello: generating them (hybrid ML-KEM) takes seconds on the machines this
+        // build runs on, and the host only waits 1.5 s after accepting for the first byte. The host then picks
+        // the group from the allowed list (HelloRetryRequest), and the key is generated within the setup time.
+        if (wolfSSL_NoKeyShares(tls.session) != WOLFSSL_SUCCESS) return false;
+#else
         const int shares = preferredGroups ? preferredGroups : groupCount;
         for (int index = 0; index < shares; ++index)
             if (wolfSSL_UseKeyShare(tls.session, static_cast<word16>(groups[index])) != WOLFSSL_SUCCESS) return false;
+#endif
     }
     wolfSSL_SetIOReadCtx(tls.session, &tls);
     wolfSSL_SetIOWriteCtx(tls.session, &tls);
