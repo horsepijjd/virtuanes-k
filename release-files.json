@@ -24,6 +24,19 @@
       "VirtuaNES-K.exe": "build/release/vc6/VirtuaNES-K.exe",
       "English.vlp": "build/release/vc6/English.vlp",
       "kailleraclient.dll": "build/release/vc6/kailleraclient.dll"
+    },
+    "windows-x86-win32s": {
+      "_docs": {
+        "README.TXT": "win32s/README.md",
+        "MAINREAD.TXT": "README.md",
+        "RELNOTES.TXT": "RELEASE-NOTES.md",
+        "COPYING.TXT": "COPYING.txt",
+        "OKLICENS.TXT": "OPEN-KAILLERA-LICENSE.txt",
+        "ZLIBLICE.TXT": "ZLIB-LICENSE.txt"
+      },
+      "VNESK.EXE": "build/win32s/VNESK.EXE",
+      "ENGLISH.VLP": "build/win32s/English.vlp",
+      "KAILLERA.DLL": "build/win32s/KAILLERA.DLL"
     }
   }
 }

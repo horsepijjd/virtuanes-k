@@ -14,7 +14,9 @@ param(
     [string]$CMake = '',
     [switch]$Incremental,
     [switch]$Debug,
-    [switch]$CompileOnly
+    [switch]$CompileOnly,
+    # The Win32s Kaillera client (kailleraclient-w32s, checked out next to this repository), copied next to VNESK.EXE.
+    [string]$Kaillera = "$PSScriptRoot/../../kailleraclient-w32s/out/KAILLERA.DLL"
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
@@ -185,5 +187,7 @@ if ($LASTEXITCODE -ne 0) { throw "Win32s build failed ($LASTEXITCODE)." }
 
 # English language plugin: resources of release-assets/English.vlp, converted, in a plain resource DLL.
 & "$here/build-vlp.ps1" -Tool $tool -Source "$root/release-assets/English.vlp" -Output "$output/English.vlp" -Objects $objects -VC6 $VC6 -Runtime $runtimeRoot
+if (Test-Path -LiteralPath $Kaillera) { Copy-Item -LiteralPath $Kaillera -Destination (Join-Path $output 'KAILLERA.DLL') -Force }
+else { Write-Warning "No Win32s Kaillera client at ${Kaillera}: build kailleraclient-w32s for Kaillera support." }
 Write-Output $exe
 
