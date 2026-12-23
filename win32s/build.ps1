@@ -78,6 +78,25 @@ if (!(Test-Path -LiteralPath $wolfLib) -or !(Test-Path -LiteralPath $wolfStampFi
 }
 $wolfInclude = @($wolfOverride, $wolfBuild, $wolfSource)
 
+# Built-in CA bundle (third_party/rootca.der, the snapshot the other builds use): objects/rootca.h,
+# in the format third_party/mkca.py writes. A CACERT.PEM next to the program replaces it (KCa.c).
+$rootDer = Join-Path $root 'third_party/rootca.der'
+$rootHeader = Join-Path $objects 'rootca.h'
+if (!(Test-Path -LiteralPath $rootHeader) -or (Get-Item -LiteralPath $rootHeader).LastWriteTimeUtc -lt (Get-Item -LiteralPath $rootDer).LastWriteTimeUtc) {
+    $der = [IO.File]::ReadAllBytes($rootDer)
+    $text = New-Object Text.StringBuilder ($der.Length * 6 + 64)
+    [void]$text.Append("static const unsigned char fallback_ca[] = {`n")
+    for ($at = 0; $at -lt $der.Length; $at += 16) {
+        $end = [Math]::Min($at + 16, $der.Length)
+        [void]$text.Append('    ')
+        for ($k = $at; $k -lt $end; $k++) { [void]$text.Append(('0x{0:x2}, ' -f $der[$k])) }
+        $text.Length -= 1
+        [void]$text.Append("`n")
+    }
+    [void]$text.Append("};`n")
+    [IO.File]::WriteAllText($rootHeader, $text.ToString(), [Text.Encoding]::ASCII)
+}
+
 $replaced = @()
 $sources = ((Get-Content -Raw "$source/VirtuaNES.dsp") -split '# End Source File') | ForEach-Object {
     if ($_ -notmatch 'Exclude_From_Build 1' -and $_ -match '(?m)^SOURCE=(.+\.(?:cpp|c))\r?$') { $Matches[1] }

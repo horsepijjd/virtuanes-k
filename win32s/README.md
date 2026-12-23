@@ -72,10 +72,11 @@ the regular x86/x64 builds. The approach and most files come from the ZSNES-N Wi
   processor to the emulator (`thread.cpp`). The Win32s client sends no key share in its ClientHello: the
   host chooses the group with a HelloRetryRequest. Generating the hybrid key shares before the first byte
   took too long on slow machines: the host waits only 1.5 s for it after accepting.
-- No libcurl: "Update CA bundle" only reports that the Win32s build cannot download `CACERT.PEM`.
-  A `CACERT.PEM` next to the program is still used where certificates are verified (directory TLS,
-  custom host certificates checked against the system roots), as is the Windows certificate store
-  where `crypt32.dll` exists. The Matterbridge relay stays off as before.
+- No libcurl, so no CA downloads: "Update CA bundle" only reports which bundle is in use. The managed
+  store works as in the other builds: a `CACERT.PEM` next to the program when there is one, otherwise
+  the built-in Mozilla snapshot (`third_party/rootca.der`, compiled in by `win32s/build.ps1`). The
+  Windows certificate store is used when it is selected and `crypt32.dll` exists. The Matterbridge
+  relay stays off as before.
 
 With `[Win32s] Trace=1` the log shows the entropy collection (`rng:`) and each handshake
 (`crypto:`) with its duration.
