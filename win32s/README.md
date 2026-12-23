@@ -13,7 +13,8 @@ Requirements:
 - Visual C++ 6.0 in `C:\MSVC600`.
 - Visual Studio 2019, only for the host tools `ml.exe` and `w32sres.exe`.
 - The DirectX headers of the Windows SDK 7.1A. Only the headers are used; nothing links to DirectX.
-- The zlib submodule.
+- The zlib and wolfSSL submodules (`git submodule update --init third_party/zlib third_party/wolfssl`).
+- CMake, for wolfSSL. The one in PATH is used, otherwise the copy that comes with Visual Studio 2019 (`-CMake` overrides it).
 - [vc6-win32s-runtime](../../vc6-win32s-runtime), the fixed Visual C++ 6.0 runtime for Win32s, checked
   out next to this repository (`..\vc6-win32s-runtime`), or anywhere with `VC6W32S_RUNTIME` set to its path.
 
@@ -23,7 +24,7 @@ Requirements:
 .\win32s\test\build-auto.ps1    # build/win32s/W32AUTO.EXE (guest test automation)
 ```
 
-The script compiles the sources of `VirtuaNES.dsp` with `/DVNK_W32S`, links them with the
+The script builds wolfSSL with VC6 (`wolfssl.ps1`, see below), compiles the sources of `VirtuaNES.dsp` with `/DVNK_W32S /DVNK_WOLFSSL`, links them with the
 single-threaded C runtime (LIBC), `/OPT:NOWIN98` (0x200 file alignment), `/FIXED:NO` and
 `/ENTRY:W32sEntry`, and then runs the runtime's tools on the result:
 
@@ -36,6 +37,49 @@ The runtime's README explains these fixes and its C runtime heap fix. Copy `KAIL
 Kaillera client from the `kailleraclient-w32s` repository) next to the executable for Kaillera.
 `kailleraclient.dll` is also accepted where long file names exist.
 
+## Netplay encryption (wolfSSL)
+
+The netplay dialog's encryption settings work as in the regular wolfSSL builds: TLS 1.3 over TCP and
+DTLS 1.3 over UDP, modes None, Data and All, the same ciphers and key exchange groups (including the
+ML-KEM hybrids), and generated or custom host certificates. A Win32s guest or host interoperates with
+the regular x86/x64 builds. The approach and most files come from the ZSNES-N Win32s build:
+
+- `wolfssl.ps1` builds the `third_party/wolfssl` submodule (the same version as the regular builds)
+  with VC6, the single-threaded runtime (`/ML`) and the options of `build.ps1 -WolfSSL`
+  (`build-wolfssl.cmake`). It rewrites `long long` and the `ULL` suffixes VC6 does not know into
+  a private copy of the affected sources, uses the portable AES (no AES-NI), and links no WS2_32.
+  The library is compiled at `/Od` because the VC6 optimizer miscompiles ML-KEM. The public-key math,
+  hashes and ciphers are compiled again at `/O2` for speed, except `kdf.c` (the TLS 1.3 key
+  schedule), which VC6 breaks at `/O2`. It is rebuilt only when wolfSSL or these files change
+  (`obj/wolfssl/vc6-stamp.txt`).
+- `wolf-barrier.h` replaces wolfSSL's compiler barrier with a call into another object
+  (`w32swolf.c`). VC6 at `/O2` otherwise miscompiles `ForceZero`: secrets were not wiped and it spun
+  for seconds.
+- `vc6-wolfssl.h` (forced into every file), `vc6/stdint.h`, `vc6/intrin.h` and `vc6/nettypes.h`
+  supply what the VC6 headers lack. `w32swolf.c` has an IPv4-only `inet_pton` and the thread entry
+  points wolfSSL refers to but netplay never calls. `include/ws2tcpip.h` maps wolfSSL's Winsock 2
+  include to Winsock 1.1.
+- Random numbers for keys (`KEntropy.c`): BCryptGenRandom, RtlGenRandom or CryptGenRandom when the
+  system has them (looked up at run time, with `SetErrorMode` so Win32s shows no "Cannot find" box),
+  then RDRAND. Win32s, NT 3.1 and Windows 95 without Internet Explorer have neither, so the program
+  collects 256 bits with wolfSSL's timing entropy (wolfEntropy, with its health tests) once, before it
+  connects or hosts, and derives every seed from that pool with SHA-256 (the pool is ratcheted after each
+  seed). Collecting takes 7-18 s on NT 3.1 and 35-50 s on Windows for Workgroups and Windows 95 under
+  QEMU. The program does not respond during that time (there is only one thread). The collection
+  gives up after 120 s; netplay then reports that it could not collect random numbers. The timer-jitter
+  fallback of the build without wolfSSL (`WinNetWeakSeed`) now only makes the UDP session id.
+- The handshake runs through the existing non-blocking sockets and `select` waits, which give the
+  processor to the emulator (`thread.cpp`). The Win32s client sends no key share in its ClientHello: the
+  host chooses the group with a HelloRetryRequest. Generating the hybrid key shares before the first byte
+  took too long on slow machines: the host waits only 1.5 s for it after accepting.
+- No libcurl: "Update CA bundle" only reports that the Win32s build cannot download `CACERT.PEM`.
+  A `CACERT.PEM` next to the program is still used where certificates are verified (directory TLS,
+  custom host certificates checked against the system roots), as is the Windows certificate store
+  where `crypt32.dll` exists. The Matterbridge relay stays off as before.
+
+With `[Win32s] Trace=1` the log shows the entropy collection (`rng:`) and each handshake
+(`crypto:`) with its duration.
+
 File names are 8.3 because Windows 3.1 and NT 3.1 on FAT have no long names: `VNESK.EXE`,
 `VNESK.INI`, `GAMEOPT.INI`, `ROMLIST.CAC`, and automatic movie names `DDHHMMSS.VMV`.
 
@@ -47,6 +91,7 @@ File names are 8.3 because Windows 3.1 and NT 3.1 on FAT have no long names: `VN
 | WinG | Optional. When `WING32.DLL` is installed (WinG 1.0), 8-bit frames go through a WinG bitmap. Without WinG nothing of it is loaded. `[Win32s] WinG=0` in `VNESK.INI` turns it off. |
 | Sound | `sound.cpp` writes the emulator's stream to waveOut blocks, polled (no callbacks), with about 100 ms queued. When the device is busy, opening it is retried every 2 s. External sound files (ESF) are not played. |
 | Input | `input.cpp` reads the keyboard with `GetKeyboardState` plus the key messages seen in the message loop, mapped to the DIK_ codes of the configuration. A key pressed and released between two polls still counts once. Joysticks go through `joyGetDevCaps`/`joyGetPos`, so they use the Windows 3.1 joystick driver (IBMJOY.DRV, KPJOY.DRV), WinOS/2's, or Windows NT/95's. Each stick has two axes (three when the driver reports Z) and four buttons. The center is the first reading, because an uncalibrated IBMJOY rests far from the middle of the 0-65535 range it reports. |
+| Netplay encryption | wolfSSL built with VC6, Winsock 1.1, timing entropy where the system has no random source; see above. |
 | Threads | Win32s has none. The emulator runs from the message loops (`CEmuThread::Idle`), and events are handled at once. The netplay workers (KNet setup and admission, the UDP bridge) are coroutines (`thread.cpp`) that run whenever they would wait in `select`, `Sleep` or `WaitForSingleObject`. The Matterbridge relay (WinINet) is off. |
 | Common controls | `comctl.cpp` links in a list view, header, trackbar, progress bar, up-down control, tab control, status bar and image lists. `w32sres.cpp` renames the classes in the dialog templates (`W32sListView` etc.). The classes are also registered for the language plug-in's module, because Win32s does not find global classes for a dialog template in a DLL. |
 | Resources | `w32sres.cpp` converts DIALOGEX/MENUEX to DIALOG/MENU and removes styles Windows 3.1 does not know. `English.vlp` is rebuilt from the release plug-in's resources as a plain resource DLL. |
