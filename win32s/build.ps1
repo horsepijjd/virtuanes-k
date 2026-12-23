@@ -15,10 +15,14 @@ param(
     [switch]$Incremental,
     [switch]$Debug,
     [switch]$CompileOnly,
+    # Without wolfSSL (no netplay encryption): the build that is released, as the other release ZIPs.
+    [switch]$NoWolfSSL,
     # The Win32s Kaillera client (kailleraclient-w32s, checked out next to this repository), copied next to VNESK.EXE.
     [string]$Kaillera = "$PSScriptRoot/../../kailleraclient-w32s/out/KAILLERA.DLL"
 )
 $ErrorActionPreference = 'Stop'
+# No Visual C++ 6.0 at -VC6: use the copy in vc6-win32s-runtime (a fork of itsmattkc/MSVC600) when there is one.
+if (!(Test-Path -LiteralPath $VC6) -and (Test-Path -LiteralPath "$Runtime/VC98/Bin/VCVARS32.BAT")) { $VC6 = (Resolve-Path -LiteralPath "$Runtime/VC98/Bin/VCVARS32.BAT").Path }
 $root = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
 $source = Join-Path $root 'virtuanessrc097'
 $here = (Resolve-Path -LiteralPath $PSScriptRoot).Path
@@ -40,7 +44,7 @@ $includeFlags = ($include | ForEach-Object { '/I"' + $_ + '"' }) -join ' '
 
 # wolfSSL (TLS 1.3 / DTLS 1.3 netplay encryption), built with VC6 as the ZSNES-N Win32s build does.
 $wolfSource = (Resolve-Path -LiteralPath "$root/third_party/wolfssl").Path
-if (!(Test-Path -LiteralPath "$wolfSource/CMakeLists.txt")) { throw 'Initialize the wolfSSL submodule: git submodule update --init third_party/wolfssl' }
+if (!$NoWolfSSL -and !(Test-Path -LiteralPath "$wolfSource/CMakeLists.txt")) { throw 'Initialize the wolfSSL submodule: git submodule update --init third_party/wolfssl' }
 $wolfBuild = Join-Path $objects 'wolfssl'
 $wolfLib = Join-Path $wolfBuild 'wolfssl.lib'
 $wolfOverride = Join-Path $wolfBuild 'vc6'
@@ -59,7 +63,7 @@ $wolfInputs += "$root/third_party/wolf-i386.cmake"
 $wolfRevision = "$((Get-FileHash -LiteralPath "$wolfSource/wolfssl/version.h" -Algorithm SHA1).Hash) $(& git -C $root ls-tree HEAD third_party/wolfssl 2>$null)"
 $wolfStamp = (($wolfInputs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA1).Hash }) -join '') + "|$wolfRevision"
 $wolfStampFile = Join-Path $wolfBuild 'vc6-stamp.txt'
-if (!(Test-Path -LiteralPath $wolfLib) -or !(Test-Path -LiteralPath $wolfStampFile) -or (Get-Content -Raw -LiteralPath $wolfStampFile).Trim() -ne $wolfStamp) {
+if (!$NoWolfSSL -and (!(Test-Path -LiteralPath $wolfLib) -or !(Test-Path -LiteralPath $wolfStampFile) -or (Get-Content -Raw -LiteralPath $wolfStampFile).Trim() -ne $wolfStamp)) {
     if (!$CMake) {
         $found = Get-Command cmake.exe -ErrorAction SilentlyContinue
         $CMake = if ($found) { $found.Source } else { 'C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' }
@@ -78,7 +82,7 @@ if (!(Test-Path -LiteralPath $wolfLib) -or !(Test-Path -LiteralPath $wolfStampFi
     } finally { $env:Path = $savedPath; $env:INCLUDE = $savedInclude; $env:LIB = $savedLib }
     Set-Content -Encoding Ascii -LiteralPath $wolfStampFile $wolfStamp
 }
-$wolfInclude = @($wolfOverride, $wolfBuild, $wolfSource)
+$wolfInclude = if ($NoWolfSSL) { @() } else { @($wolfOverride, $wolfBuild, $wolfSource) }
 
 # Built-in CA bundle (third_party/rootca.der, the snapshot the other builds use): objects/rootca.h,
 # in the format third_party/mkca.py writes. A CACERT.PEM next to the program replaces it (KCa.c).
@@ -103,12 +107,14 @@ $replaced = @()
 $sources = ((Get-Content -Raw "$source/VirtuaNES.dsp") -split '# End Source File') | ForEach-Object {
     if ($_ -notmatch 'Exclude_From_Build 1' -and $_ -match '(?m)^SOURCE=(.+\.(?:cpp|c))\r?$') { $Matches[1] }
 } | Where-Object { $replaced -notcontains $_ }
-$own = @('ddraw.cpp', 'sound.cpp', 'input.cpp', 'comctl.cpp', 'fallbacks.cpp', 'folder.cpp', 'thread.cpp', 'fit.cpp', 'w32swolf.c') | ForEach-Object { Join-Path $here $_ }
+$own = @('ddraw.cpp', 'sound.cpp', 'input.cpp', 'comctl.cpp', 'fallbacks.cpp', 'folder.cpp', 'thread.cpp', 'fit.cpp') | ForEach-Object { Join-Path $here $_ }
+if (!$NoWolfSSL) { $own += Join-Path $here 'w32swolf.c' }
 $own += Join-Path $runtimeRoot 'src/w32srt.cpp'
 
 $wolfIncludeFlags = ($wolfInclude | ForEach-Object { '/I"' + $_ + '"' }) -join ' '
 $optimize = if ($Debug) { '/Od /Zi' } else { '/O2' }
-$flags = "/nologo /c $optimize /ML /GX /W3 /DWIN32 /D_WINDOWS /DNDEBUG /D_MBCS /DVNK_W32S /DVNK_WOLFSSL /D_WIN32_WINNT=0x0400 /D_WIN32_IE=0x0400 /FI `"$here\vc6-wolfssl.h`" /FI KCompat.h $includeFlags $wolfIncludeFlags"
+$wolfFlags = if ($NoWolfSSL) { '' } else { "/DVNK_WOLFSSL /FI `"$here\vc6-wolfssl.h`"" }
+$flags = "/nologo /c $optimize /ML /GX /W3 /DWIN32 /D_WINDOWS /DNDEBUG /D_MBCS /DVNK_W32S $wolfFlags /D_WIN32_WINNT=0x0400 /D_WIN32_IE=0x0400 /FI KCompat.h $includeFlags $wolfIncludeFlags"
 $commands = @('@echo off', "call `"$VC6`"", "cd /d `"$source`"")
 
 $zlibFiles = 'adler32', 'compress', 'crc32', 'deflate', 'gzclose', 'gzlib', 'gzread', 'gzwrite', 'infback', 'inffast', 'inflate', 'inftrees', 'trees', 'uncompr', 'zutil'
@@ -129,8 +135,10 @@ if (!$Incremental -or !(Test-Path -LiteralPath $zlibLib)) {
 
 # wolfEntropy (the timing entropy source, KEntropy.c): wolfSSL code, so the same optimization level as the library.
 $entropyObject = Join-Path $objects 'wolfentropy.obj'
+if (!$NoWolfSSL) {
 $commands += "cl /nologo /c /Od /ML /G5 /DHAVE_ENTROPY_MEMUSE /DWIN32 /I `"$here/vc6`" $wolfIncludeFlags /FI`"$here\vc6-wolfssl.h`" /FI`"$wolfBuild/wolfssl/options.h`" /FI`"$root/third_party/win-entropy.h`" /Fo`"$entropyObject`" `"$wolfSource/wolfcrypt/src/wolfentropy.c`""
 $commands += 'if errorlevel 1 exit /b 1'
+}
 
 $objectPaths = @()
 $lastHeader = (Get-ChildItem -LiteralPath $source, $here -Recurse -Filter '*.h' | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
@@ -171,7 +179,8 @@ $commands += 'if errorlevel 1 exit /b 1'
 $exe = Join-Path $output 'VNESK.EXE'
 $response = Join-Path $objects 'link.rsp'
 $debugLink = if ($Debug) { '/debug /debugtype:coff' } else { '' }
-$libs = "`"$wolfLib`" `"$entropyObject`" `"$zlibLib`" `"$shims`" kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib winmm.lib wsock32.lib version.lib dinput.lib"
+$wolfLibs = if ($NoWolfSSL) { '' } else { "`"$wolfLib`" `"$entropyObject`" " }
+$libs = "$wolfLibs`"$zlibLib`" `"$shims`" kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib winmm.lib wsock32.lib version.lib dinput.lib"
 @("/nologo /subsystem:windows /fixed:no /opt:nowin98 /entry:W32sEntry /machine:i386 /map:`"$output/VNESK.MAP`" $debugLink /out:`"$exe`"", $objectPaths, ('"' + $res + '"'), $libs) |
     Set-Content -Encoding Ascii -LiteralPath $response
 $commands += "link @`"$response`""

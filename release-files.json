@@ -34,9 +34,9 @@
         "OKLICENS.TXT": "OPEN-KAILLERA-LICENSE.txt",
         "ZLIBLICE.TXT": "ZLIB-LICENSE.txt"
       },
-      "VNESK.EXE": "build/win32s/VNESK.EXE",
-      "ENGLISH.VLP": "build/win32s/English.vlp",
-      "KAILLERA.DLL": "build/win32s/KAILLERA.DLL"
+      "VNESK.EXE": "build/release/win32s/VNESK.EXE",
+      "ENGLISH.VLP": "build/release/win32s/English.vlp",
+      "KAILLERA.DLL": "build/release/win32s/KAILLERA.DLL"
     }
   }
 }

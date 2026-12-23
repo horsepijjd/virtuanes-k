@@ -19,12 +19,19 @@ Requirements:
   out next to this repository (`..\vc6-win32s-runtime`), or anywhere with `VC6W32S_RUNTIME` set to its path.
 
 ```powershell
-.\win32s\build.ps1              # build/win32s/VNESK.EXE, English.vlp, VNESK.MAP
+.\win32s\build.ps1              # build/win32s/VNESK.EXE, English.vlp, VNESK.MAP (with wolfSSL)
 .\win32s\build.ps1 -Incremental
 .\win32s\test\build-auto.ps1    # build/win32s/W32AUTO.EXE (guest test automation)
+# The release ZIP (no wolfSSL, as the other release ZIPs; see "wolfSSL" in the main README):
+.\win32s\build.ps1 -NoWolfSSL -OutputDirectory build\release\win32s
+python -B package-release.py windows-x86-win32s
 ```
 
-The script builds wolfSSL with VC6 (`wolfssl.ps1`, see below), compiles the sources of `VirtuaNES.dsp` with `/DVNK_W32S /DVNK_WOLFSSL`, links them with the
+The Kaillera client (`KAILLERA.DLL` from [kailleraclient-w32s](https://github.com/horsepijjd/kailleraclient-w32s),
+checked out and built next to this repository) is copied next to `VNESK.EXE`, and Visual C++ 6.0 can come from
+[vc6-win32s-runtime](https://github.com/horsepijjd/vc6-win32s-runtime), which includes it.
+
+The script builds wolfSSL with VC6 (`wolfssl.ps1`, see below; not with `-NoWolfSSL`), compiles the sources of `VirtuaNES.dsp` with `/DVNK_W32S /DVNK_WOLFSSL`, links them with the
 single-threaded C runtime (LIBC), `/OPT:NOWIN98` (0x200 file alignment), `/FIXED:NO` and
 `/ENTRY:W32sEntry`, and then runs the runtime's tools on the result:
 
