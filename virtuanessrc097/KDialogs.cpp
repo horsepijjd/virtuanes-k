@@ -310,6 +310,21 @@ void Start(HWND window, Dialog& dialog) {
 
     lstrcpyn(Config.netplay.szNick, setup.nick.c_str(), sizeof(Config.netplay.szNick));
     W32S_TRACE(("netplay start: host %d address '%s' port %u", setup.host ? 1 : 0, setup.address.c_str(), (unsigned)setup.port));
+#if defined(VNK_W32S) && defined(VNK_WOLFSSL)
+    // Without a system random number source the key entropy takes up to a minute to collect, and the
+    // single-threaded program cannot redraw meanwhile: say so first. Instant where Windows has one.
+    if (!setup.host || setup.encryption != KEncryptNone || setup.forceEncryption || setup.directoryTls) {
+        SetItemText(window, IDC_K_STATUS, "Collecting random numbers for encryption (up to a minute on this computer)...");
+        UpdateWindow(NetItem(window, IDC_K_STATUS));
+        HCURSOR cursor = SetCursor(LoadCursor(NULL, IDC_WAIT));
+        BOOL collected = WinNetEntropyPrepare();
+        SetCursor(cursor);
+        if (!collected) {
+            SetItemText(window, IDC_K_STATUS, "Could not collect random numbers for encryption.");
+            return;
+        }
+    }
+#endif
     bool started = KNet.Begin(setup);
     if (!started && KNet.CustomCertificateFailed() && MessageBox(window,
         "The custom certificate or its matching PEM key could not be loaded. Continue with an emulator-generated certificate?",
