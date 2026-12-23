@@ -1,7 +1,8 @@
 <#
 Builds VirtuaNES-K for Win32s 1.25a / Windows NT 3.1 and later with Visual C++ 6.0:
 no DirectX (GDI video, waveOut sound, keyboard/joystick through USER/WINMM), no common controls DLL
-(statically linked replacement), Winsock 1.1, one thread. Output: build/win32s.
+(statically linked replacement), Winsock 1.1, one thread. Netplay encryption: wolfSSL (third_party/wolfssl)
+built with VC6 (win32s/wolfssl.ps1, needs CMake). Output: build/win32s.
 #>
 param(
     [string]$VC6 = 'C:\MSVC600\VC98\Bin\VCVARS32.BAT',
@@ -9,6 +10,8 @@ param(
     [string]$OutputDirectory = "$PSScriptRoot/../build/win32s",
     # The fixed VC6 runtime for Win32s (the vc6-win32s-runtime repository), checked out next to this one.
     [string]$Runtime = $(if ($env:VC6W32S_RUNTIME) { $env:VC6W32S_RUNTIME } else { "$PSScriptRoot/../../vc6-win32s-runtime" }),
+    # CMake builds wolfSSL (the one in PATH, else the copy of Visual Studio 2019).
+    [string]$CMake = '',
     [switch]$Incremental,
     [switch]$Debug,
     [switch]$CompileOnly
@@ -30,17 +33,61 @@ $dxHeaders = Join-Path $objects 'directx-include'
 New-Item -ItemType Directory -Force -Path $dxHeaders | Out-Null
 foreach ($header in 'ddraw.h', 'dinput.h') { Copy-Item -LiteralPath "$DirectXInclude/$header" -Destination $dxHeaders }
 $include = @("$here/include", '.', 'NES', 'NES/Mapper', 'NES/ApuEX', 'NES/ApuEX/emu2413', 'NES/PadEX', 'zlib', $zlibSource, $objects, $dxHeaders, $here)
+$include += "$here/vc6"   # after the others: VC6 stand-ins for stdint.h, intrin.h and the Winsock 2 types wolfSSL's headers use
 $includeFlags = ($include | ForEach-Object { '/I"' + $_ + '"' }) -join ' '
+
+# wolfSSL (TLS 1.3 / DTLS 1.3 netplay encryption), built with VC6 as the ZSNES-N Win32s build does.
+$wolfSource = (Resolve-Path -LiteralPath "$root/third_party/wolfssl").Path
+if (!(Test-Path -LiteralPath "$wolfSource/CMakeLists.txt")) { throw 'Initialize the wolfSSL submodule: git submodule update --init third_party/wolfssl' }
+$wolfBuild = Join-Path $objects 'wolfssl'
+$wolfLib = Join-Path $wolfBuild 'wolfssl.lib'
+$wolfOverride = Join-Path $wolfBuild 'vc6'
+$vcRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $VC6))   # C:\MSVC600
+function Invoke-Checked($program, [string[]]$arguments) {
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $program @arguments 2>&1 | ForEach-Object { "$_" } | Where-Object { $_ -notmatch '^\s*$' -and $_ -notmatch '^[\w\.\\/-]+\.(c|cpp)$' -and $_ -notmatch ': warning ' -and $_ -notmatch ': warning: ' } | Write-Host
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $saved
+    if ($code -ne 0) { throw "$program failed ($code)" }
+}
+# The library is rebuilt (about two minutes) only when wolfSSL or its VC6 adaptation changed.
+$wolfInputs = 'wolfssl.ps1', 'vc6-wolfssl.h', 'wolf-barrier.h', 'build-wolfssl.cmake', 'vc6/intrin.h', 'vc6/stdint.h', 'vc6/nettypes.h' | ForEach-Object { "$here/$_" }
+$wolfInputs += "$root/third_party/wolf-i386.cmake"
+$wolfRevision = "$((Get-FileHash -LiteralPath "$wolfSource/wolfssl/version.h" -Algorithm SHA1).Hash) $(& git -C $root ls-tree HEAD third_party/wolfssl 2>$null)"
+$wolfStamp = (($wolfInputs | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA1).Hash }) -join '') + "|$wolfRevision"
+$wolfStampFile = Join-Path $wolfBuild 'vc6-stamp.txt'
+if (!(Test-Path -LiteralPath $wolfLib) -or !(Test-Path -LiteralPath $wolfStampFile) -or (Get-Content -Raw -LiteralPath $wolfStampFile).Trim() -ne $wolfStamp) {
+    if (!$CMake) {
+        $found = Get-Command cmake.exe -ErrorAction SilentlyContinue
+        $CMake = if ($found) { $found.Source } else { 'C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe' }
+    }
+    if (!(Test-Path -LiteralPath $CMake) -and !(Get-Command $CMake -ErrorAction SilentlyContinue)) { throw "CMake not found ($CMake): install it or pass -CMake." }
+    if (Test-Path -LiteralPath $wolfBuild) { Remove-Item -LiteralPath $wolfBuild -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $wolfBuild | Out-Null
+    $savedPath = $env:Path; $savedInclude = $env:INCLUDE; $savedLib = $env:LIB
+    try {
+        # The original VC6 headers (not win32s/include, whose winsock2.h is Winsock 1.1) and the VC6 stand-ins.
+        $env:Path = "$vcRoot\VC98\Bin;$vcRoot\Common\MSDev98\Bin;$env:Path"
+        $env:INCLUDE = "$here\vc6;$vcRoot\VC98\Include"
+        $env:LIB = "$vcRoot\VC98\Lib"
+        . "$here/wolfssl.ps1"
+        Build-Win32sWolfSSL $wolfSource $wolfBuild $here "$root/third_party"
+    } finally { $env:Path = $savedPath; $env:INCLUDE = $savedInclude; $env:LIB = $savedLib }
+    Set-Content -Encoding Ascii -LiteralPath $wolfStampFile $wolfStamp
+}
+$wolfInclude = @($wolfOverride, $wolfBuild, $wolfSource)
 
 $replaced = @()
 $sources = ((Get-Content -Raw "$source/VirtuaNES.dsp") -split '# End Source File') | ForEach-Object {
     if ($_ -notmatch 'Exclude_From_Build 1' -and $_ -match '(?m)^SOURCE=(.+\.(?:cpp|c))\r?$') { $Matches[1] }
 } | Where-Object { $replaced -notcontains $_ }
-$own = @('ddraw.cpp', 'sound.cpp', 'input.cpp', 'comctl.cpp', 'fallbacks.cpp', 'folder.cpp', 'thread.cpp', 'fit.cpp') | ForEach-Object { Join-Path $here $_ }
+$own = @('ddraw.cpp', 'sound.cpp', 'input.cpp', 'comctl.cpp', 'fallbacks.cpp', 'folder.cpp', 'thread.cpp', 'fit.cpp', 'w32swolf.c') | ForEach-Object { Join-Path $here $_ }
 $own += Join-Path $runtimeRoot 'src/w32srt.cpp'
 
+$wolfIncludeFlags = ($wolfInclude | ForEach-Object { '/I"' + $_ + '"' }) -join ' '
 $optimize = if ($Debug) { '/Od /Zi' } else { '/O2' }
-$flags = "/nologo /c $optimize /ML /GX /W3 /DWIN32 /D_WINDOWS /DNDEBUG /D_MBCS /DVNK_W32S /D_WIN32_WINNT=0x0400 /D_WIN32_IE=0x0400 /FI KCompat.h $includeFlags"
+$flags = "/nologo /c $optimize /ML /GX /W3 /DWIN32 /D_WINDOWS /DNDEBUG /D_MBCS /DVNK_W32S /DVNK_WOLFSSL /D_WIN32_WINNT=0x0400 /D_WIN32_IE=0x0400 /FI `"$here\vc6-wolfssl.h`" /FI KCompat.h $includeFlags $wolfIncludeFlags"
 $commands = @('@echo off', "call `"$VC6`"", "cd /d `"$source`"")
 
 $zlibFiles = 'adler32', 'compress', 'crc32', 'deflate', 'gzclose', 'gzlib', 'gzread', 'gzwrite', 'infback', 'inffast', 'inflate', 'inftrees', 'trees', 'uncompr', 'zutil'
@@ -58,6 +105,11 @@ if (!$Incremental -or !(Test-Path -LiteralPath $zlibLib)) {
     $commands += "lib /nologo /out:`"$zlibLib`" $($zo -join ' ')"
     $commands += 'if errorlevel 1 exit /b 1'
 }
+
+# wolfEntropy (the timing entropy source, KEntropy.c): wolfSSL code, so the same optimization level as the library.
+$entropyObject = Join-Path $objects 'wolfentropy.obj'
+$commands += "cl /nologo /c /Od /ML /G5 /DHAVE_ENTROPY_MEMUSE /DWIN32 /I `"$here/vc6`" $wolfIncludeFlags /FI`"$here\vc6-wolfssl.h`" /FI`"$wolfBuild/wolfssl/options.h`" /FI`"$root/third_party/win-entropy.h`" /Fo`"$entropyObject`" `"$wolfSource/wolfcrypt/src/wolfentropy.c`""
+$commands += 'if errorlevel 1 exit /b 1'
 
 $objectPaths = @()
 $lastHeader = (Get-ChildItem -LiteralPath $source, $here -Recurse -Filter '*.h' | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
@@ -98,7 +150,7 @@ $commands += 'if errorlevel 1 exit /b 1'
 $exe = Join-Path $output 'VNESK.EXE'
 $response = Join-Path $objects 'link.rsp'
 $debugLink = if ($Debug) { '/debug /debugtype:coff' } else { '' }
-$libs = "`"$zlibLib`" `"$shims`" kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib winmm.lib wsock32.lib version.lib dinput.lib"
+$libs = "`"$wolfLib`" `"$entropyObject`" `"$zlibLib`" `"$shims`" kernel32.lib user32.lib gdi32.lib comdlg32.lib advapi32.lib shell32.lib winmm.lib wsock32.lib version.lib dinput.lib"
 @("/nologo /subsystem:windows /fixed:no /opt:nowin98 /entry:W32sEntry /machine:i386 /map:`"$output/VNESK.MAP`" $debugLink /out:`"$exe`"", $objectPaths, ('"' + $res + '"'), $libs) |
     Set-Content -Encoding Ascii -LiteralPath $response
 $commands += "link @`"$response`""

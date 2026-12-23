@@ -18,6 +18,11 @@ typedef BOOL KDialogResult;
 typedef INT_PTR KDialogResult;
 #endif
 
+#ifndef SecureZeroMemory
+static __inline void KSecureZeroMemory(void* memory, size_t size) { volatile unsigned char* p = (volatile unsigned char*)memory; while (size--) *p++ = 0; }
+#define SecureZeroMemory(memory, size) KSecureZeroMemory((memory), (size))
+#endif
+
 #ifndef INVALID_FILE_ATTRIBUTES
 #define INVALID_FILE_ATTRIBUTES ((DWORD)-1)
 #endif

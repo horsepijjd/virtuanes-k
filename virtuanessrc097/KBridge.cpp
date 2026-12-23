@@ -1,4 +1,8 @@
-#ifdef VNK_WOLFSSL
+// libcurl (certificate store fallback and a CACERT.PEM download for Matterbridge's HTTPS relay) is not part of the Win32s build.
+#if defined(VNK_WOLFSSL) && !defined(VNK_W32S)
+#define VNK_CURL
+#endif
+#ifdef VNK_CURL
 #include <winsock2.h>
 #endif
 #include "KBridge.h"
@@ -14,7 +18,7 @@
 #include "KEntropy.h"
 #include "VirtuaNESres.h"
 
-#ifdef VNK_WOLFSSL
+#ifdef VNK_CURL
 #include <curl/curl.h>
 #include <wolfssl/options.h>
 #include "KCa.h"
@@ -283,7 +287,7 @@ private:
 bool ParseEndpoint(const std::string& url, Endpoint& endpoint, const InternetApi& api) {
     if (url.find_first_of(" \r\n\t?#@\\") != std::string::npos) return false;
     if (!api.Ready()) {
-#ifdef VNK_WOLFSSL
+#ifdef VNK_CURL
         CURLU* parsed = curl_url();
         if (!parsed) return false;
         char* scheme = NULL;
@@ -313,7 +317,7 @@ bool ParseEndpoint(const std::string& url, Endpoint& endpoint, const InternetApi
     return true;
 }
 
-#ifdef VNK_WOLFSSL
+#ifdef VNK_CURL
 CURLcode BridgeRoots(CURL*, void* context, void*) {
     return KLoadRoots(static_cast<WOLFSSL_CTX*>(context), 1, Config.netplay.nKRootUpdate) ?
         CURLE_OK : CURLE_SSL_CACERT_BADFILE;
@@ -380,7 +384,7 @@ bool Request(const InternetApi& api, const Settings& current, const char* path,
              const std::string* body, std::string& response) {
     Endpoint endpoint;
     if (!ParseEndpoint(current.endpoint, endpoint, api)) return false;
-#ifdef VNK_WOLFSSL
+#ifdef VNK_CURL
     if (!api.Ready() || (endpoint.secure && (Config.netplay.bKManagedRoots || !WinNetLoadRoots(NULL))))
         return CurlRequest(current, path, body, response, endpoint.secure);
 #endif

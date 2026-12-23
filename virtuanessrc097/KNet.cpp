@@ -1,5 +1,18 @@
 #ifdef VNK_WOLFSSL
 #include <winsock2.h>
+// First: the other headers have `using namespace std`, which makes wolfSSL's parameter names `list` and `modulus` ambiguous.
+#include <wolfssl/options.h>
+#ifndef WOLFSSL_NO_TLS12
+#error VirtuaNES-K requires wolfSSL built without TLS 1.2.
+#endif
+#include <wolfssl/ssl.h>
+#include <wolfssl/wolfio.h>
+#include <wolfssl/wolfcrypt/ecc.h>
+#include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/random.h>
+#ifndef _WINSOCKAPI_
+#define _WINSOCKAPI_   // wolfSSL's wc_port.h undefines it after windows.h: winsock.h is already included
+#endif
 #endif
 #include "KNet.h"
 #include "KUdp.h"
@@ -26,17 +39,15 @@
 #include "zlib.h"
 
 #ifdef VNK_WOLFSSL
-#include <wolfssl/options.h>
-#ifndef WOLFSSL_NO_TLS12
-#error VirtuaNES-K requires wolfSSL built without TLS 1.2.
-#endif
-#include <wolfssl/ssl.h>
-#include <wolfssl/wolfio.h>
-#include <wolfssl/wolfcrypt/ecc.h>
-#include <wolfssl/wolfcrypt/hash.h>
-#include <wolfssl/wolfcrypt/random.h>
 #include "KCa.h"
+#ifdef VNK_W32S
+#include "KEntropy.h"
+// No AES-NI dispatch in the Win32s build: wolfSSL's portable AES (the CPUs are 486/Pentium class).
+static int ConfigureWolfAes() { return 0; }
+static int WolfAesAvailable() { return 0; }
+#else
 #include "../third_party/wolf-aes.h"
+#endif
 
 struct KSecureStream {
     KSecureStream(SOCKET fd, bool useDatagrams) : socket(fd), context(NULL), session(NULL), datagrams(useDatagrams),
@@ -529,11 +540,11 @@ bool LoadCustomCertificate(const KSetup& setup, KBytes& certificate, KBytes& key
 }
 
 int AlgorithmOrder(const KAlgorithmPolicy& policy, int count, int* order, int& preferred) {
-    int used = 0;
-    for (int index = 0; index < count; ++index)
+    int used = 0, index;
+    for (index = 0; index < count; ++index)
         if ((policy.preferred & ~policy.disallowed) & (1UL << index)) order[used++] = index;
     preferred = used;
-    for (int index = 0; index < count; ++index)
+    for (index = 0; index < count; ++index)
         if (!((policy.preferred | policy.disallowed) & (1UL << index))) order[used++] = index;
     return used;
 }
@@ -611,8 +622,16 @@ bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privat
         } else if (wolfSSL_check_ip_address(tls.session, dns.c_str()) != WOLFSSL_SUCCESS) return false;
     }
     DWORD started = GetTickCount();
+    W32S_TRACE(("crypto: %s %s handshake starts", datagrams ? "DTLS" : "TLS", server ? "server" : "client"));
     while (!(cancel && *cancel) && GetTickCount() - started < setupTimeout) {
+#ifdef VNK_W32S
+        const DWORD call = GetTickCount();
+#endif
         const int status = server ? wolfSSL_accept(tls.session) : wolfSSL_connect(tls.session);
+#ifdef VNK_W32S
+        if (GetTickCount() - call >= 50)
+            W32S_TRACE(("crypto: handshake step %d after %lu ms took %lu ms", status, call - started, GetTickCount() - call));
+#endif
         if (status == WOLFSSL_SUCCESS) {
             const char* version = wolfSSL_get_version(tls.session);
             const char* cipher = wolfSSL_get_cipher_name(tls.session);
@@ -621,12 +640,17 @@ bool StartTls(KChannel& channel, const KBytes* certificate, const KBytes* privat
             tls.details = version ? version : "Encrypted";
             if (cipher && *cipher) tls.details += std::string("  ") + cipher;
             if (group && *group) tls.details += std::string("  ") + group;
+            W32S_TRACE(("crypto: %s after %lu ms", tls.details.c_str(), GetTickCount() - started));
             return true;
         }
         int error = wolfSSL_get_error(tls.session, status);
         if ((error != WOLFSSL_ERROR_WANT_READ && error != WOLFSSL_ERROR_WANT_WRITE) ||
-            !Wait(channel.socket, error == WOLFSSL_ERROR_WANT_WRITE, started, setupTimeout, cancel)) return false;
+            !Wait(channel.socket, error == WOLFSSL_ERROR_WANT_WRITE, started, setupTimeout, cancel)) {
+            W32S_TRACE(("crypto: handshake failed after %lu ms, error %d", GetTickCount() - started, error));
+            return false;
+        }
     }
+    W32S_TRACE(("crypto: handshake timed out after %lu ms", GetTickCount() - started));
     return false;
 }
 #else
@@ -977,6 +1001,16 @@ unsigned __stdcall KNetwork::SetupThread(void* context) {
 
 bool KNetwork::Run() {
     error = "The peer disconnected, timed out, or uses an incompatible protocol.";
+#if defined(VNK_W32S) && defined(VNK_WOLFSSL)
+    // Windows NT 3.1 and Win32s have no random number source for keys. wolfSSL's timing entropy takes
+    // seconds there, so it is collected once now, before connecting, not during a handshake with a
+    // peer that waits for it. A joining guest always needs it: the host decides whether to encrypt.
+    if ((!setup.host || setup.encryption != KEncryptNone || setup.forceEncryption || setup.directoryTls) &&
+        !WinNetEntropyPrepare()) {
+        error = "Could not collect random numbers for encryption (timing entropy failed).";
+        return false;
+    }
+#endif
     return setup.host ? RunHost() : RunClient();
 }
 

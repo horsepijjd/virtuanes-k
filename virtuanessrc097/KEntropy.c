@@ -10,6 +10,10 @@
 #include <wolfssl/ssl.h>
 #define HAVE_ENTROPY_MEMUSE
 #include <wolfssl/wolfcrypt/wolfentropy.h>
+#ifdef VNK_W32S
+#include <setjmp.h>
+#include <wolfssl/wolfcrypt/sha256.h>
+#endif
 #endif
 #include "KEntropy.h"
 
@@ -25,7 +29,18 @@ HMODULE WinNetSystemLibrary(const char *name)
         return NULL;
     path[length++] = '\\';
     strcpy(path + length, name);
+#ifdef VNK_W32S
+    {
+        /* Win32s shows a modal "Cannot find" box for a missing DLL unless asked not to, and the box
+           stops the program (bcrypt.dll, crypt32.dll and the CryptoAPI do not exist there). */
+        UINT mode = SetErrorMode(SEM_NOOPENFILEERRORBOX | SEM_FAILCRITICALERRORS);
+        HMODULE dll = LoadLibraryA(path);
+        SetErrorMode(mode);
+        return dll;
+    }
+#else
     return LoadLibraryA(path);
+#endif
 }
 
 static int system_seed(unsigned char *out, unsigned int size)
@@ -159,9 +174,25 @@ static int hardware_seed(unsigned char *out, unsigned int size)
 #ifdef VNK_WOLFSSL
 static int timing_uses_tsc;
 
+#ifdef VNK_W32S
+/* wolfEntropy has no time limit of its own and a slow machine can take minutes. The clock it samples
+   gives up by jumping back to timing_seed once the deadline has passed. */
+static jmp_buf entropy_abort;
+static DWORD entropy_deadline;
+static volatile int entropy_limited;
+#define ENTROPY_LIMIT_MS 60000
+#endif
+
 unsigned __int64 WinNetEntropyClock(void)
 {
     LARGE_INTEGER counter;
+#ifdef VNK_W32S
+    static unsigned calls;
+    if (entropy_limited && !(++calls & 1023) && (long)(GetTickCount() - entropy_deadline) > 0) {
+        entropy_limited = 0;
+        longjmp(entropy_abort, 1);
+    }
+#endif
     if (timing_uses_tsc) return __rdtsc();
     return QueryPerformanceCounter(&counter) ? counter.QuadPart : 0;
 }
@@ -177,8 +208,20 @@ static int timing_seed(unsigned char *out, unsigned int size)
     if (!qpc && !tsc) return 0;
     while (InterlockedExchange(&busy, 1)) Sleep(0);
     timing_uses_tsc = tsc && (!qpc || frequency.QuadPart < 10000000);
+#ifdef VNK_W32S
+    entropy_deadline = GetTickCount() + ENTROPY_LIMIT_MS;
+    if (setjmp(entropy_abort)) {
+        Entropy_Final();
+        InterlockedExchange(&busy, 0);
+        return 0;
+    }
+    entropy_limited = 1;
+#endif
     result = Entropy_Init();
     if (result == 0) result = wc_Entropy_Get(MAX_ENTROPY_BITS, out, size);
+#ifdef VNK_W32S
+    entropy_limited = 0;
+#endif
     Entropy_Final();
     InterlockedExchange(&busy, 0);
     return result == 0;
@@ -205,9 +248,9 @@ static int seed_from(unsigned char *out, unsigned int size,
 }
 
 #ifdef VNK_W32S
-/* Windows NT 3.1 and Win32s have no CryptoAPI and old CPUs no RDRAND, and the Win32s build has no
-   wolfSSL. The UDP session id (the only user there) then comes from timer jitter and system state
-   mixed with a 64-bit finalizer: unpredictable enough to tell sessions apart, not key material. */
+/* Windows NT 3.1 and Win32s have no CryptoAPI and old CPUs no RDRAND. WinNetWeakSeed (the UDP
+   session id, the only user) comes from timer jitter and system state mixed with a 64-bit finalizer:
+   unpredictable enough to tell sessions apart, NOT key material. Keys come from WinNetRandomSeed. */
 static unsigned __int64 mix64(unsigned __int64 x)
 {
     x ^= x >> 30; x *= 0xBF58476D1CE4E5B9ui64;
@@ -249,13 +292,88 @@ static int w32s_seed(unsigned char *out, unsigned int size)
     }
     return 1;
 }
+
+int WinNetWeakSeed(unsigned char *out, unsigned int size)
+{
+    return w32s_seed(out, size) ? 0 : -1;
+}
+#endif
+
+#if defined(VNK_W32S) && defined(VNK_WOLFSSL)
+extern void W32sTrace(const char *, ...);
+/* NT 3.1 and Win32s have no CryptoAPI random source, and the CPUs they run on have no RDRAND, so key
+   material comes from wolfSSL's timing entropy (wolfEntropy). Collecting it takes seconds on such a
+   machine and every TLS/DTLS handshake needs several seeds, which would miss the 8 s setup limit
+   (and freeze the emulator, which shares the only thread). So the timing entropy is collected once
+   (256 bits, with wolfSSL's health tests), before connecting, and each seed is SHA-256 of that pool,
+   a counter and the cycle count; the pool is replaced by a hash of itself after every seed so earlier
+   seeds cannot be recomputed from it (the ZSNES-N Win32s build's scheme). */
+static unsigned char pool[WC_SHA256_DIGEST_SIZE];
+static int have_pool, have_system;
+
+/* Returns 1 when seeds are available (a system or hardware source, or the pool), else 0. Netplay calls
+   it before it connects. It returns after ENTROPY_LIMIT_MS at the latest. */
+int WinNetEntropyPrepare(void)
+{
+    unsigned char probe[16];
+    DWORD start;
+    if (have_pool || have_system) return 1;
+    start = GetTickCount();
+    if ((!InterlockedCompareExchange(&fallback_entropy, 0, 0) && system_seed(probe, sizeof probe)) ||
+        hardware_seed(probe, sizeof probe)) {
+        have_system = 1;
+        memset(probe, 0, sizeof probe);
+        return 1;
+    }
+    W32sTrace("rng: collecting timing entropy");
+    if (!timing_seed(pool, sizeof pool)) {
+        W32sTrace("rng: timing entropy failed after %lu ms", GetTickCount() - start);
+        return 0;
+    }
+    W32sTrace("rng: 256 bits of timing entropy (%s) in %lu ms", timing_uses_tsc ? "TSC" : "QueryPerformanceCounter",
+              GetTickCount() - start);
+    have_pool = 1;
+    return 1;
+}
+
+static int timing_seed_once(unsigned char *out, unsigned int size)
+{
+    static unsigned __int64 counter;
+    wc_Sha256 sha;
+    unsigned char block[WC_SHA256_DIGEST_SIZE];
+    if (!have_pool) return 0;   /* WinNetEntropyPrepare was not called or failed: never collect inside a handshake */
+    while (size) {
+        unsigned __int64 now = WinNetEntropyClock();
+        unsigned int n = size < sizeof block ? size : sizeof block;
+        ++counter;
+        if (wc_InitSha256(&sha) || wc_Sha256Update(&sha, pool, sizeof pool) ||
+            wc_Sha256Update(&sha, (const unsigned char *)&counter, sizeof counter) ||
+            wc_Sha256Update(&sha, (const unsigned char *)&now, sizeof now) || wc_Sha256Final(&sha, block))
+            return 0;
+        memcpy(out, block, n);
+        out += n;
+        size -= n;
+    }
+    if (wc_InitSha256(&sha) || wc_Sha256Update(&sha, pool, sizeof pool) ||
+        wc_Sha256Update(&sha, (const unsigned char *)"ratchet", 7) || wc_Sha256Final(&sha, pool))
+        return 0;
+    memset(block, 0, sizeof block);
+    return 1;
+}
 #endif
 
 int WinNetRandomSeed(unsigned char *out, unsigned int size)
 {
 #ifdef VNK_WOLFSSL
     SeedSource system = InterlockedCompareExchange(&fallback_entropy, 0, 0) ? NULL : system_seed;
+#ifdef VNK_W32S
+    DWORD start = GetTickCount();
+    int result = seed_from(out, size, system, hardware_seed, timing_seed_once);
+    if (GetTickCount() - start >= 200) W32sTrace("rng: %u-byte seed took %lu ms", size, GetTickCount() - start);
+    return result;
+#else
     return seed_from(out, size, system, hardware_seed, timing_seed);
+#endif
 #elif defined(VNK_W32S)
     return seed_from(out, size, system_seed, hardware_seed, w32s_seed);
 #else

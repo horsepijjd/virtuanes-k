@@ -1378,8 +1378,10 @@ EMU_STATE INT	nNetTimeoutCount = 0;
 						for( i = 0; i < frameskipno-1; i++ ) {
 							if( !bNoFrame ) {
 								// Skip frames
+#ifdef VNK_W32S
 								++framesRun;
-if( !RunFrame(FALSE) ) {
+#endif
+								if( !RunFrame(FALSE) ) {
 									bPause = TRUE;
 									goto	_emulate_error;
 								}

@@ -51,7 +51,7 @@ bool SessionId(BYTE (&id)[8]) {
 #ifdef VNK_W32S
     DWORD started = GetTickCount();
     W32S_TRACE(("udp: session id..."));
-    bool ok = WinNetRandomSeed(id, sizeof(id)) == 0;
+    bool ok = WinNetWeakSeed(id, sizeof(id)) == 0;   // a session id, not key material
     W32S_TRACE(("udp: session id %d after %lu ms", ok ? 1 : 0, GetTickCount() - started));
     return ok;
 #else

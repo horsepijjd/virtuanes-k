@@ -1,4 +1,39 @@
-#ifdef VNK_WOLFSSL
+#if defined(VNK_WOLFSSL) && defined(VNK_W32S)
+/* The Win32s build has no libcurl: no CACERT.PEM download. A CACERT.PEM next to the program is still used
+   for certificate checks (public hosts and directories); the Windows certificate store is used when
+   crypt32.dll exists (Windows 95 with Internet Explorer, never on Win32s or NT 3.1). */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <string.h>
+#include <wolfssl/options.h>
+#include "KCa.h"
+
+const char *KRootUpdateStatus(void)
+{
+    return "The Win32s build cannot download CACERT.PEM. Copy it next to the program.";
+}
+
+void KUpdateRoots(int interval, int manual)
+{
+    (void)interval;
+    (void)manual;
+}
+
+int KLoadRoots(WOLFSSL_CTX *context, int managed, int interval)
+{
+    char path[MAX_PATH + 16];
+    char *slash;
+    DWORD length;
+    (void)interval;
+    if (!managed && WinNetLoadRoots(context)) return 1;
+    length = GetModuleFileNameA(NULL, path, MAX_PATH);
+    if (!length || length >= MAX_PATH) return 0;
+    slash = strrchr(path, '\\');
+    if (!slash) return 0;
+    strcpy(slash + 1, "CACERT.PEM");
+    return wolfSSL_CTX_load_verify_locations(context, path, NULL) == WOLFSSL_SUCCESS;
+}
+#elif defined(VNK_WOLFSSL)
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
